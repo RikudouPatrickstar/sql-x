@@ -12,6 +12,21 @@
 - 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
 - YAML 配置支持多个命名连接；环境变量只支持 `SQL_X_CONFIG`（指定配置文件路径）。
 
+## 下载与发布
+
+推送 `v*` 标签会触发 [`.github/workflows/build.yml`](.github/workflows/build.yml)：先检查代码格式、运行 `go vet` 和测试，再交叉编译并发布 GitHub Release。手动触发该工作流只运行测试并上传 Actions 产物，不发布 Release。
+
+发布包命名为 `sql-x_<版本>_<系统>_<架构>.tar.gz`，Windows 使用 `.zip`；包内包含二进制、`README.md` 和 `sql-x.example.yaml`，仓库存在 `LICENSE` 时也会一并包含。Release 同时附带 `SHA256SUMS` 校验文件。
+
+支持的平台：
+
+- Linux：`amd64`、`arm64`、`ppc64le`
+- macOS：`amd64`、`arm64`
+- Windows：`amd64`、`arm64`
+- FreeBSD：`amd64`
+
+标签 `v0.1.0` 构建出的二进制版本为 `0.1.0`；手动触发时版本为 `dev-<提交前 7 位>`。
+
 ## 构建
 
 需要 Go 1.26 或更高版本：
@@ -211,7 +226,7 @@ go vet ./...
 go test ./...
 ```
 
-默认测试不依赖外部服务，覆盖 SQL 扫描与只读检查、YAML 配置与查找、命令行解析、输出格式、SQLite 端到端流程、各驱动连接配置以及 TLS 证书链握手。
+默认测试不依赖外部服务，覆盖 SQL 扫描与只读检查、YAML 配置与查找、命令行解析、输出格式、SQLite 端到端流程、各驱动连接配置以及 TLS 证书链握手。CI 流水线在推送 `v*` 标签或手动触发时运行格式检查、`go vet` 和这些测试，并交叉编译全部发布平台。
 
 如需验证真实网络数据库，可运行：
 
