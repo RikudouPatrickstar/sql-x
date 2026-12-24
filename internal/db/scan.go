@@ -15,6 +15,9 @@ type decodeOptions struct {
 	// formatTime 把驱动解析出的 time.Time 格式化为文本；为 nil 时使用
 	// RFC3339Nano。
 	formatTime func(value time.Time, columnType *sql.ColumnType) string
+	// formatBytes 在按二进制/文本默认规则处理 []byte 之前提供自定义转换。
+	// 第二个返回值为 false 时继续走默认逻辑。
+	formatBytes func(raw []byte, columnType *sql.ColumnType) (Value, bool)
 }
 
 // scanRows 读取 *sql.Rows 的全部行。调用方负责关闭 rows，scanRows 也会在返回前
@@ -72,6 +75,11 @@ func decodeValue(raw any, columnType *sql.ColumnType, opts decodeOptions) Value 
 	case nil:
 		return NullValue()
 	case []byte:
+		if opts.formatBytes != nil {
+			if converted, handled := opts.formatBytes(value, columnType); handled {
+				return converted
+			}
+		}
 		if opts.isBinary != nil && opts.isBinary(value, columnType) {
 			return BinaryValue(value)
 		}

@@ -75,9 +75,10 @@ func verifyCertificateChain(rawCerts [][]byte, roots *x509.CertPool) error {
 // insecureTLSConfig 返回加密但不校验证书的配置，适用于 require、prefer、allow。
 func insecureTLSConfig(host string) *tls.Config {
 	return &tls.Config{
-		ServerName:         host,
-		InsecureSkipVerify: true, //nolint:gosec // require/prefer 模式按定义不校验证书。
-		MinVersion:         minimumTLSVersion,
+		ServerName:                  host,
+		InsecureSkipVerify:          true, // require/prefer 模式按定义不校验证书。
+		MinVersion:                  minimumTLSVersion,
+		DynamicRecordSizingDisabled: true, // 兼容 SQL Server 对 TLS 记录分片的期望。
 	}
 }
 
@@ -88,10 +89,11 @@ func verifyCATLSConfig(host, caFile string) (*tls.Config, error) {
 		return nil, err
 	}
 	return &tls.Config{
-		ServerName:         host,
-		RootCAs:            roots,
-		InsecureSkipVerify: true, //nolint:gosec // 证书链由 VerifyPeerCertificate 校验，主机名不在 verify-ca 的校验范围内。
-		MinVersion:         minimumTLSVersion,
+		ServerName:                  host,
+		RootCAs:                     roots,
+		InsecureSkipVerify:          true, // 证书链由 VerifyPeerCertificate 校验，主机名不在 verify-ca 的校验范围内。
+		MinVersion:                  minimumTLSVersion,
+		DynamicRecordSizingDisabled: true, // 兼容 SQL Server 对 TLS 记录分片的期望。
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			return verifyCertificateChain(rawCerts, roots)
 		},
@@ -105,9 +107,10 @@ func verifyFullTLSConfig(host, caFile string) (*tls.Config, error) {
 		return nil, err
 	}
 	return &tls.Config{
-		ServerName: host,
-		RootCAs:    roots,
-		MinVersion: minimumTLSVersion,
+		ServerName:                  host,
+		RootCAs:                     roots,
+		MinVersion:                  minimumTLSVersion,
+		DynamicRecordSizingDisabled: true, // 兼容 SQL Server 对 TLS 记录分片的期望。
 	}, nil
 }
 
