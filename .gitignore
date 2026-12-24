@@ -1,0 +1,16 @@
+# 构建产物
+/bin/
+/dist/
+/sql-x
+*.exe
+
+# 测试与覆盖率
+*.out
+coverage.*
+
+# 本地配置与数据文件
+/sql-x.yaml
+/.sql-x.yaml
+*.db
+*.db-shm
+*.db-wal
