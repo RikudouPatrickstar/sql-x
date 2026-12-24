@@ -215,6 +215,40 @@ func TestEnsureReadOnlyRejectsUnknownAndMultipleStatements(t *testing.T) {
 	}
 }
 
+func TestAnalyze(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		sql       string
+		first     string
+		main      string
+		returning bool
+	}{
+		{"简单查询", "-- 注释\nSELECT * FROM users", "SELECT", "SELECT", false},
+		{"普通写语句", "UPDATE users SET name = 'x'", "UPDATE", "UPDATE", false},
+		{"带 RETURNING 的写语句", "DELETE FROM users RETURNING id", "DELETE", "DELETE", true},
+		{"WITH 查询", "WITH recent AS (SELECT * FROM users) SELECT * FROM recent", "WITH", "SELECT", false},
+		{"WITH 多个 CTE", "WITH a AS (SELECT 1), b (x) AS (SELECT 2) UPDATE t SET v = 1", "WITH", "UPDATE", false},
+		{"WITH RECURSIVE", "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT * FROM c", "WITH", "SELECT", false},
+		{"WITH 写语句带 RETURNING", "WITH src AS (SELECT 1) DELETE FROM users WHERE id IN (SELECT * FROM src) RETURNING id", "WITH", "DELETE", true},
+		{"嵌套 CTE 不干扰主语句识别", "WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) INSERT INTO t SELECT * FROM a", "WITH", "INSERT", false},
+		{"EXPLAIN 包裹查询", "EXPLAIN ANALYZE SELECT 1", "EXPLAIN", "EXPLAIN", false},
+		{"字面量中的关键字不算 RETURNING", "SELECT 'RETURNING' AS \"UPDATE\"", "SELECT", "SELECT", false},
+		{"空输入", "  -- 只有注释", "", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := Analyze(tt.sql)
+			if got.FirstKeyword != tt.first || got.MainKeyword != tt.main || got.HasReturning != tt.returning {
+				t.Fatalf("Analyze(%q) = %+v，期望 first=%q main=%q returning=%v", tt.sql, got, tt.first, tt.main, tt.returning)
+			}
+		})
+	}
+}
+
 func TestReadSources(t *testing.T) {
 	t.Parallel()
 

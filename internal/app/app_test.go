@@ -1,0 +1,368 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type cliResult struct {
+	code   int
+	stdout string
+	stderr string
+}
+
+func runTest(t *testing.T, args []string, stdin string, env map[string]string, candidates []string) cliResult {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	getter := func(key string) string { return env[key] }
+	code := run(context.Background(), args, strings.NewReader(stdin), &stdout, &stderr, "1.2.3", getter, candidates)
+	return cliResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
+}
+
+func createDatabaseFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("创建测试数据库文件失败：%v", err)
+	}
+}
+
+func TestHelpVersionAndUsageErrors(t *testing.T) {
+	t.Parallel()
+
+	help := runTest(t, []string{"--help"}, "", nil, nil)
+	if help.code != ExitSuccess || !strings.Contains(help.stdout, "sql-x 对数据库执行") || !strings.Contains(help.stdout, "--connection") {
+		t.Fatalf("--help 输出不符合预期：%+v", help)
+	}
+	if help.stderr != "" {
+		t.Fatalf("--help 不应写 stderr：%q", help.stderr)
+	}
+
+	version := runTest(t, []string{"--version"}, "", nil, nil)
+	if version.code != ExitSuccess || version.stdout != "sql-x version 1.2.3\n" || version.stderr != "" {
+		t.Fatalf("--version 输出不符合预期：%+v", version)
+	}
+
+	usageCases := []struct {
+		args     []string
+		contains string
+	}{
+		{nil, "必须提供一个 SQL 文件"},
+		{[]string{"a.sql", "-e", "SELECT 1"}, "只能提供一个"},
+		{[]string{"-e", "SELECT 1", "--format", "yaml"}, "--format"},
+		{[]string{"-e", "SELECT 1", "--driver", "sqlite", "--path", "./x.db", "--no-header"}, "--no-header"},
+		{[]string{"-e", "SELECT 1", "--unknown"}, "解析命令行参数失败"},
+	}
+	for _, tt := range usageCases {
+		got := runTest(t, tt.args, "", nil, nil)
+		if got.code != ExitUsage {
+			t.Errorf("参数 %v 的退出码 = %d，期望 %d（stderr=%q）", tt.args, got.code, ExitUsage, got.stderr)
+		}
+		if got.stdout != "" || !strings.Contains(got.stderr, "错误：") || !strings.Contains(got.stderr, tt.contains) || !strings.Contains(got.stderr, "sql-x --help") {
+			t.Errorf("参数 %v 的错误输出不符合预期：%+v", tt.args, got)
+		}
+	}
+}
+
+func TestSQLiteEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "app.db")
+	createDatabaseFile(t, dbPath)
+
+	// 建表：写操作需要 --allow-write；没有结果集时 stdout 为空。
+	create := runTest(t, []string{
+		"-e", `CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)`,
+		"--allow-write", "--driver", "sqlite", "--path", dbPath,
+	}, "", nil, nil)
+	if create.code != ExitSuccess || create.stdout != "" || create.stderr != "查询成功\n" {
+		t.Fatalf("建表结果不符合预期：%+v", create)
+	}
+
+	insert := runTest(t, []string{
+		"-e", `INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, '张三')`,
+		"--allow-write", "--driver", "sqlite", "--path", dbPath,
+	}, "", nil, nil)
+	if insert.code != ExitSuccess || insert.stdout != "" || insert.stderr != "查询成功，影响 2 行\n" {
+		t.Fatalf("插入结果不符合预期：%+v", insert)
+	}
+
+	// 文件输入 + 默认表格输出到 stdout，状态信息写入 stderr。
+	queryPath := filepath.Join(dir, "query.sql")
+	if err := os.WriteFile(queryPath, []byte("SELECT id, name, NULL AS note, x'00ff' AS data FROM users ORDER BY id; -- 注释\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	table := runTest(t, []string{queryPath, "--driver", "sqlite", "--path", dbPath}, "", nil, nil)
+	if table.code != ExitSuccess || table.stderr != "返回 2 行\n" {
+		t.Fatalf("表格查询结果不符合预期：%+v", table)
+	}
+	for _, want := range []string{"| id | name  | note | data      |", "| 1  | Alice | NULL | <2 bytes> |", "| 2  | 张三  | NULL | <2 bytes> |"} {
+		if !strings.Contains(table.stdout, want) {
+			t.Errorf("表格输出缺少 %q：\n%s", want, table.stdout)
+		}
+	}
+
+	// 标准输入输入。
+	stdinQuery := runTest(t, []string{"-", "--driver", "sqlite", "--path", dbPath}, "SELECT COUNT(*) AS total FROM users", nil, nil)
+	if stdinQuery.code != ExitSuccess || !strings.Contains(stdinQuery.stdout, "| total |") || !strings.Contains(stdinQuery.stdout, "| 2     |") || stdinQuery.stderr != "返回 1 行\n" {
+		t.Fatalf("标准输入查询结果不符合预期：%+v", stdinQuery)
+	}
+}
+
+func TestSQLiteOutputFormatsAndFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "app.db")
+	createDatabaseFile(t, dbPath)
+	setup := runTest(t, []string{
+		"-e", "CREATE TABLE t (id INTEGER, name TEXT); INSERT INTO t VALUES (1, 'a'), (2, 'b')",
+		"--allow-write", "--driver", "sqlite", "--path", dbPath,
+	}, "", nil, nil)
+	// 一次只能执行一条 SQL，上面的语句必须在连接前被拒绝。
+	if setup.code != ExitFailure || !strings.Contains(setup.stderr, "一次只能执行一条") {
+		t.Fatalf("多条语句应被拒绝：%+v", setup)
+	}
+	if got := runTest(t, []string{"-e", "CREATE TABLE t (id INTEGER, name TEXT)", "--allow-write", "--driver", "sqlite", "--path", dbPath}, "", nil, nil); got.code != ExitSuccess {
+		t.Fatalf("建表失败：%+v", got)
+	}
+	if got := runTest(t, []string{"-e", "INSERT INTO t VALUES (1, 'a'), (2, 'b')", "--allow-write", "--driver", "sqlite", "--path", dbPath}, "", nil, nil); got.code != ExitSuccess {
+		t.Fatalf("插入失败：%+v", got)
+	}
+
+	// --output 省略 --format 时默认 CSV 写入文件，并覆盖已有内容。
+	outputPath := filepath.Join(dir, "out.csv")
+	if err := os.WriteFile(outputPath, []byte(strings.Repeat("旧内容", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	csvRun := runTest(t, []string{"-e", "SELECT id, name FROM t ORDER BY id", "--driver", "sqlite", "--path", dbPath, "--output", outputPath}, "", nil, nil)
+	if csvRun.code != ExitSuccess || csvRun.stdout != "" || csvRun.stderr != "返回 2 行\n" {
+		t.Fatalf("CSV 文件输出不符合预期：%+v", csvRun)
+	}
+	csvData, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(csvData) != "id,name\n1,a\n2,b\n" {
+		t.Fatalf("CSV 文件内容不符合预期：%q", string(csvData))
+	}
+
+	// --output - 且没有 --format 时按 CSV 写到 stdout。
+	dash := runTest(t, []string{"-e", "SELECT id, name FROM t ORDER BY id", "--driver", "sqlite", "--path", dbPath, "--output", "-"}, "", nil, nil)
+	if dash.code != ExitSuccess || dash.stdout != "id,name\n1,a\n2,b\n" {
+		t.Fatalf("--output - 输出不符合预期：%+v", dash)
+	}
+
+	// JSON 输出到 stdout，数值和文本统一为字符串。
+	jsonRun := runTest(t, []string{"-e", "SELECT id, name FROM t ORDER BY id", "--driver", "sqlite", "--path", dbPath, "--format", "json"}, "", nil, nil)
+	if jsonRun.code != ExitSuccess || jsonRun.stderr != "返回 2 行\n" {
+		t.Fatalf("JSON 输出不符合预期：%+v", jsonRun)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal([]byte(jsonRun.stdout), &decoded); err != nil {
+		t.Fatalf("JSON 输出不是合法 JSON：%v\n%s", err, jsonRun.stdout)
+	}
+	if len(decoded) != 2 || decoded[0]["id"] != "1" || decoded[1]["name"] != "b" {
+		t.Fatalf("JSON 内容不符合预期：%#v", decoded)
+	}
+
+	// ndjson 别名 + Markdown 写入文件。
+	jsonlRun := runTest(t, []string{"-e", "SELECT id, name FROM t ORDER BY id", "--driver", "sqlite", "--path", dbPath, "--format", "ndjson"}, "", nil, nil)
+	if jsonlRun.code != ExitSuccess || len(strings.Split(strings.TrimSpace(jsonlRun.stdout), "\n")) != 2 {
+		t.Fatalf("ndjson 输出不符合预期：%+v", jsonlRun)
+	}
+	markdownPath := filepath.Join(dir, "report.md")
+	mdRun := runTest(t, []string{"-e", "SELECT id, name FROM t ORDER BY id", "--driver", "sqlite", "--path", dbPath, "--format", "markdown", "--output", markdownPath}, "", nil, nil)
+	if mdRun.code != ExitSuccess || mdRun.stdout != "" || mdRun.stderr != "返回 2 行\n" {
+		t.Fatalf("Markdown 文件输出不符合预期：%+v", mdRun)
+	}
+	mdData, err := os.ReadFile(markdownPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMD := "| id | name |\n| --- | --- |\n| 1 | a |\n| 2 | b |\n"
+	if string(mdData) != wantMD {
+		t.Fatalf("Markdown 文件内容不符合预期：%q", string(mdData))
+	}
+
+	// --no-header 仅改变 CSV/TSV 表头。
+	noHeader := runTest(t, []string{"-e", "SELECT id, name FROM t ORDER BY id", "--driver", "sqlite", "--path", dbPath, "--output", "-", "--no-header"}, "", nil, nil)
+	if noHeader.code != ExitSuccess || noHeader.stdout != "1,a\n2,b\n" || noHeader.stderr != "返回 2 行\n" {
+		t.Fatalf("--no-header 输出不符合预期：%+v", noHeader)
+	}
+
+	// 空结果集仍按格式输出结构。
+	emptyJSON := runTest(t, []string{"-e", "SELECT id FROM t WHERE 0", "--driver", "sqlite", "--path", dbPath, "--format", "json"}, "", nil, nil)
+	if emptyJSON.code != ExitSuccess || emptyJSON.stdout != "[]\n" || emptyJSON.stderr != "返回 0 行\n" {
+		t.Fatalf("空结果集 JSON 不符合预期：%+v", emptyJSON)
+	}
+	emptyJSONL := runTest(t, []string{"-e", "SELECT id FROM t WHERE 0", "--driver", "sqlite", "--path", dbPath, "--format", "jsonl"}, "", nil, nil)
+	if emptyJSONL.code != ExitSuccess || emptyJSONL.stdout != "" || emptyJSONL.stderr != "返回 0 行\n" {
+		t.Fatalf("空结果集 JSONL 不符合预期：%+v", emptyJSONL)
+	}
+
+	// 写语句即使指定 JSON 格式也不产生 stdout。
+	writeJSON := runTest(t, []string{"-e", "UPDATE t SET name = 'x'", "--allow-write", "--driver", "sqlite", "--path", dbPath, "--format", "json"}, "", nil, nil)
+	if writeJSON.code != ExitSuccess || writeJSON.stdout != "" || writeJSON.stderr != "查询成功，影响 2 行\n" {
+		t.Fatalf("写语句 JSON 输出不符合预期：%+v", writeJSON)
+	}
+
+	// 输出文件无法创建时报告错误且不打印成功摘要。
+	badOutput := runTest(t, []string{"-e", "SELECT 1", "--driver", "sqlite", "--path", dbPath, "--output", filepath.Join(dir, "missing", "out.csv")}, "", nil, nil)
+	if badOutput.code != ExitFailure || !strings.Contains(badOutput.stderr, "创建输出文件") || strings.Contains(badOutput.stderr, "返回 1 行") {
+		t.Fatalf("输出文件创建失败的处理不符合预期：%+v", badOutput)
+	}
+}
+
+func TestConfigFileAndEnvironment(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "app.db")
+	createDatabaseFile(t, dbPath)
+	configPath := filepath.Join(dir, "sql-x.yaml")
+	configContent := "default_connection: local\n" +
+		"connections:\n" +
+		"  local:\n" +
+		"    driver: sqlite\n" +
+		"    path: " + dbPath + "\n" +
+		"  missing:\n" +
+		"    driver: sqlite\n" +
+		"    path: " + filepath.Join(dir, "missing.db") + "\n"
+	if err := os.WriteFile(configPath, []byte(configContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 默认连接 + 显式 --config。
+	viaDefault := runTest(t, []string{"-e", "SELECT 41 + 1 AS answer", "--config", configPath}, "", nil, nil)
+	if viaDefault.code != ExitSuccess || !strings.Contains(viaDefault.stdout, "| 42") {
+		t.Fatalf("使用默认连接失败：%+v", viaDefault)
+	}
+
+	// 显式选择另一个连接会失败并指出连接目标。
+	missingConn := runTest(t, []string{"-e", "SELECT 1", "--config", configPath, "--connection", "missing"}, "", nil, nil)
+	if missingConn.code != ExitFailure || !strings.Contains(missingConn.stderr, "连接 sqlite:") || !strings.Contains(missingConn.stderr, "无法访问 SQLite 数据库文件") {
+		t.Fatalf("不存在的 SQLite 文件应连接失败：%+v", missingConn)
+	}
+
+	// 命令行 --path 覆盖连接配置中的 path。
+	override := runTest(t, []string{"-e", "SELECT 7 AS n", "--config", configPath, "--connection", "missing", "--path", dbPath}, "", nil, nil)
+	if override.code != ExitSuccess || !strings.Contains(override.stdout, "| 7") {
+		t.Fatalf("命令行覆盖 path 失败：%+v", override)
+	}
+
+	// 环境变量 SQL_X_CONFIG 指定配置路径。
+	viaEnv := runTest(t, []string{"-e", "SELECT 1"}, "", map[string]string{"SQL_X_CONFIG": configPath}, nil)
+	if viaEnv.code != ExitSuccess || !strings.Contains(viaEnv.stdout, "1") {
+		t.Fatalf("SQL_X_CONFIG 未生效：%+v", viaEnv)
+	}
+
+	// 自动候选路径。
+	viaAuto := runTest(t, []string{"-e", "SELECT 1"}, "", nil, []string{filepath.Join(dir, "not-there.yaml"), configPath})
+	if viaAuto.code != ExitSuccess || !strings.Contains(viaAuto.stdout, "1") {
+		t.Fatalf("自动候选配置未生效：%+v", viaAuto)
+	}
+
+	// 只有 SQL_X_CONFIG 生效，其他环境变量不会改变连接行为。
+	ignoredEnv := map[string]string{
+		"SQL_X_CONFIG":     configPath,
+		"SQL_X_HOST":       "127.0.0.1",
+		"SQL_X_PORT":       "1",
+		"SQL_X_PASSWORD":   "wrong",
+		"SQL_X_PROFILE":    "missing",
+		"SQL_X_CONNECTION": "missing",
+	}
+	viaIgnored := runTest(t, []string{"-e", "SELECT 1"}, "", ignoredEnv, nil)
+	if viaIgnored.code != ExitSuccess {
+		t.Fatalf("其他环境变量不应生效：%+v", viaIgnored)
+	}
+
+	// 配置文件损坏时直接报错并标明路径。
+	badConfig := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(badConfig, []byte("connections: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := runTest(t, []string{"-e", "SELECT 1", "--config", badConfig}, "", nil, nil)
+	if bad.code != ExitFailure || bad.stdout != "" || !strings.Contains(bad.stderr, "解析配置文件") || !strings.Contains(bad.stderr, badConfig) {
+		t.Fatalf("损坏配置的错误处理不符合预期：%+v", bad)
+	}
+}
+
+func TestSQLValidationHappensBeforeConnecting(t *testing.T) {
+	t.Parallel()
+
+	missingDB := filepath.Join(t.TempDir(), "missing.db")
+
+	writeBlocked := runTest(t, []string{"-e", "DELETE FROM users", "--driver", "sqlite", "--path", missingDB}, "", nil, nil)
+	if writeBlocked.code != ExitFailure || !strings.Contains(writeBlocked.stderr, "--allow-write") {
+		t.Fatalf("写语句应在连接前被拒绝：%+v", writeBlocked)
+	}
+	if strings.Contains(writeBlocked.stderr, "连接 sqlite:") || strings.Contains(writeBlocked.stderr, "无法访问 SQLite") {
+		t.Fatalf("只读检查应发生在建立连接之前：%q", writeBlocked.stderr)
+	}
+
+	empty := runTest(t, []string{"-e", "   "}, "", nil, nil)
+	if empty.code != ExitFailure || !strings.Contains(empty.stderr, "命令行指定的 SQL 无效") {
+		t.Fatalf("空 SQL 应报输入错误：%+v", empty)
+	}
+
+	multiple := runTest(t, []string{"-e", "SELECT 1; SELECT 2", "--driver", "sqlite", "--path", missingDB}, "", nil, nil)
+	if multiple.code != ExitFailure || !strings.Contains(multiple.stderr, "一次只能执行一条") {
+		t.Fatalf("多条语句应被拒绝：%+v", multiple)
+	}
+
+	// 允许写操作后才会尝试连接，此时文件不存在应报告连接失败。
+	writeAllowed := runTest(t, []string{"-e", "DELETE FROM users", "--allow-write", "--driver", "sqlite", "--path", missingDB}, "", nil, nil)
+	if writeAllowed.code != ExitFailure || !strings.Contains(writeAllowed.stderr, "连接 sqlite:") || !strings.Contains(writeAllowed.stderr, "无法访问 SQLite 数据库文件") {
+		t.Fatalf("--allow-write 后应继续尝试连接：%+v", writeAllowed)
+	}
+
+	// 配置文件错误发生在连接前。
+	badConfig := filepath.Join(t.TempDir(), "sql-x.yaml")
+	if err := os.WriteFile(badConfig, []byte("unknown_field: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badCfgRun := runTest(t, []string{"-e", "SELECT 1", "--config", badConfig, "--driver", "sqlite", "--path", missingDB}, "", nil, nil)
+	if badCfgRun.code != ExitFailure || !strings.Contains(badCfgRun.stderr, "解析配置文件") {
+		t.Fatalf("配置错误应先于连接报出：%+v", badCfgRun)
+	}
+	// 命令行传入完整连接参数时，损坏的显式配置文件仍然不能被忽略。
+	if strings.Contains(badCfgRun.stderr, "无法访问 SQLite") {
+		t.Fatalf("损坏配置应先于连接报出：%q", badCfgRun.stderr)
+	}
+}
+
+func TestWriteOutputToFailingWriter(t *testing.T) {
+	// 通过 app 的 run 入口验证 stdout 写入错误会映射为退出码 1。
+	// 这里使用已经建好的 SQLite 内存库不可跨调用共享，因此使用临时数据库文件。
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "app.db")
+	createDatabaseFile(t, dbPath)
+	setup := runTest(t, []string{"-e", "CREATE TABLE logs (x INT)", "--allow-write", "--driver", "sqlite", "--path", dbPath}, "", nil, nil)
+	if setup.code != ExitSuccess {
+		t.Fatalf("建表失败：%+v", setup)
+	}
+
+	var stderr bytes.Buffer
+	code := run(context.Background(), []string{"-e", "SELECT 1", "--driver", "sqlite", "--path", dbPath}, strings.NewReader(""), errWriter{}, &stderr, "test", nil, nil)
+	if code != ExitFailure || !strings.Contains(stderr.String(), "标准输出失败") || strings.Contains(stderr.String(), "返回 1 行") {
+		t.Fatalf("标准输出写入失败的处理不符合预期：code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) {
+	return 0, errBrokenPipe
+}
+
+var errBrokenPipe = &writeError{message: "模拟写入失败"}
+
+type writeError struct{ message string }
+
+func (e *writeError) Error() string { return e.message }

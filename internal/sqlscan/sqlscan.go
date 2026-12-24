@@ -107,6 +107,88 @@ func EnsureReadOnly(sql string) error {
 	return checkReadOnlyStatement(statements[0])
 }
 
+// StatementInfo 概括一条 SQL 的首个关键字和主语句关键字，供数据库适配器选择
+// 查询或执行路径。
+type StatementInfo struct {
+	// FirstKeyword 是跳过注释和空白后的首个关键字，大写形式；无法识别时为空。
+	FirstKeyword string
+	// MainKeyword 是 WITH 语句排除 CTE 定义后的顶层主语句关键字；非 WITH
+	// 语句与 FirstKeyword 相同。
+	MainKeyword string
+	// HasReturning 报告语句中是否出现 RETURNING 关键字。它只用于判断语句
+	// 是否可能返回行集，不构成安全边界。
+	HasReturning bool
+}
+
+// withMainKeywords 是 WITH 语句的 CTE 定义之后可能出现的主语句关键字。
+var withMainKeywords = map[string]struct{}{
+	"SELECT":  {},
+	"VALUES":  {},
+	"TABLE":   {},
+	"INSERT":  {},
+	"UPDATE":  {},
+	"DELETE":  {},
+	"MERGE":   {},
+	"REPLACE": {},
+}
+
+// Analyze 对 SQL 做轻量词法分析，返回首个关键字、WITH 语句的主语句关键字以及
+// 是否包含 RETURNING。注释、字符串字面量和带引号标识符中的内容不参与判断。
+func Analyze(sql string) StatementInfo {
+	tokens := lexTokens(sql)
+	filtered := tokens[:0]
+	for _, tok := range tokens {
+		if !isSymbol(tok, ";") {
+			filtered = append(filtered, tok)
+		}
+	}
+	info := StatementInfo{}
+	if len(filtered) == 0 {
+		return info
+	}
+	if isWord(filtered[0]) {
+		info.FirstKeyword = filtered[0].value
+	}
+	for _, tok := range filtered {
+		if tok.kind == tokenWord && tok.value == "RETURNING" {
+			info.HasReturning = true
+			break
+		}
+	}
+
+	info.MainKeyword = info.FirstKeyword
+	if info.FirstKeyword != "WITH" {
+		return info
+	}
+
+	// 在括号深度为 0 的位置查找 CTE 定义之后的第一个主语句关键字。CTE 定义
+	// 至少包含一个括号包围的查询体，因此必须先看到一个顶层右括号。
+	depth := 0
+	bodyClosed := false
+	for _, tok := range filtered[1:] {
+		if isSymbol(tok, "(") {
+			depth++
+			continue
+		}
+		if isSymbol(tok, ")") {
+			if depth > 0 {
+				depth--
+				if depth == 0 {
+					bodyClosed = true
+				}
+			}
+			continue
+		}
+		if depth == 0 && bodyClosed && tok.kind == tokenWord {
+			if _, ok := withMainKeywords[tok.value]; ok {
+				info.MainKeyword = tok.value
+				return info
+			}
+		}
+	}
+	return info
+}
+
 type tokenKind uint8
 
 const (

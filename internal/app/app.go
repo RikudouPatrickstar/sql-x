@@ -1,0 +1,150 @@
+// Package app 负责串联命令行解析、SQL 检查、配置解析、数据库执行和结果输出。
+package app
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"os"
+
+	"sql-x/internal/cli"
+	"sql-x/internal/config"
+	"sql-x/internal/db"
+	"sql-x/internal/output"
+	"sql-x/internal/sqlscan"
+)
+
+// 进程退出码。
+const (
+	ExitSuccess = 0
+	ExitFailure = 1
+	ExitUsage   = 2
+)
+
+// Run 是命令行入口的实际执行函数。version 由构建时的 -ldflags 注入。
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, version string) int {
+	return run(ctx, args, stdin, stdout, stderr, version, nil, config.DefaultCandidates())
+}
+
+// run 允许测试注入环境变量读取函数和自动配置候选路径。
+func run(
+	ctx context.Context,
+	args []string,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	version string,
+	getenv func(string) string,
+	autoCandidates []string,
+) int {
+	opts, err := cli.Parse(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n使用 sql-x --help 查看用法。\n", err)
+		return ExitUsage
+	}
+	if opts.Help {
+		fmt.Fprint(stdout, cli.HelpText())
+		return ExitSuccess
+	}
+	if opts.Version {
+		fmt.Fprintf(stdout, "sql-x version %s\n", version)
+		return ExitSuccess
+	}
+
+	plan, err := output.NewPlan(opts.Format, opts.FormatSet, opts.Output, opts.OutputSet, opts.NoHeader)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n使用 sql-x --help 查看用法。\n", err)
+		return ExitUsage
+	}
+
+	// SQL 输入校验和只读检查都在建立数据库连接之前完成。
+	sqlText, err := loadSQL(opts, stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+	if !opts.AllowWrite {
+		if err := sqlscan.EnsureReadOnly(sqlText); err != nil {
+			fmt.Fprintf(stderr, "错误：%v\n", err)
+			return ExitFailure
+		}
+	}
+
+	settings, err := config.Resolve(opts.Overrides(), getenv, autoCandidates)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+
+	conn, err := db.Open(ctx, db.Config{
+		Driver:         string(settings.Driver),
+		Host:           settings.Host,
+		Port:           settings.Port,
+		User:           settings.User,
+		Password:       settings.Password,
+		Database:       settings.Database,
+		Path:           settings.Path,
+		TLSMode:        string(settings.TLS.Mode),
+		TLSCAFile:      settings.TLS.CAFile,
+		ConnectTimeout: settings.ConnectTimeout,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+	defer func() { _ = conn.Close() }()
+
+	result, err := conn.Execute(ctx, sqlText)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+
+	if err := writeOutput(result, plan, stdout); err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+	fmt.Fprintln(stderr, result.Summary())
+	return ExitSuccess
+}
+
+// loadSQL 根据输入来源读取并规范化 SQL。
+func loadSQL(opts *cli.Options, stdin io.Reader) (string, error) {
+	if opts.ExecuteSet {
+		return sqlscan.NormalizeInline(opts.Execute)
+	}
+	return sqlscan.Read(opts.SQLFile, stdin)
+}
+
+// writeOutput 把结果写入标准输出或文件；文件已存在时会被覆盖。
+func writeOutput(result *db.Result, plan output.Plan, stdout io.Writer) error {
+	if !plan.WriteToFile {
+		buffered := bufio.NewWriter(stdout)
+		if err := output.WriteResult(buffered, result, plan); err != nil {
+			return fmt.Errorf("写入标准输出失败：%w", err)
+		}
+		if err := buffered.Flush(); err != nil {
+			return fmt.Errorf("刷新标准输出失败：%w", err)
+		}
+		return nil
+	}
+
+	file, err := os.Create(plan.OutputPath)
+	if err != nil {
+		return fmt.Errorf("创建输出文件 %s 失败：%w", plan.OutputPath, err)
+	}
+
+	buffered := bufio.NewWriter(file)
+	writeErr := output.WriteResult(buffered, result, plan)
+	if writeErr == nil {
+		writeErr = buffered.Flush()
+	}
+	closeErr := file.Close()
+	if writeErr != nil {
+		return fmt.Errorf("写入输出文件 %s 失败：%w", plan.OutputPath, writeErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("关闭输出文件 %s 失败：%w", plan.OutputPath, closeErr)
+	}
+	return nil
+}

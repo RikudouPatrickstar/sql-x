@@ -1,0 +1,120 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+// decodeOptions 描述某个数据库驱动如何把 database/sql 返回的原始值转换为
+// sql-x 的统一单元格。
+type decodeOptions struct {
+	// isBinary 判断当前列或值是否应作为二进制处理。
+	isBinary func(raw []byte, columnType *sql.ColumnType) bool
+	// formatTime 把驱动解析出的 time.Time 格式化为文本；为 nil 时使用
+	// RFC3339Nano。
+	formatTime func(value time.Time, columnType *sql.ColumnType) string
+}
+
+// scanRows 读取 *sql.Rows 的全部行。调用方负责关闭 rows，scanRows 也会在返回前
+// 关闭它。
+func scanRows(rows *sql.Rows, opts decodeOptions) (*Result, error) {
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("读取结果列失败：%w", err)
+	}
+	columnTypes, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, fmt.Errorf("读取结果列类型失败：%w", err)
+	}
+
+	result := &Result{Columns: columns}
+	if len(columns) == 0 {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+
+	rawValues := make([]any, len(columns))
+	destinations := make([]any, len(columns))
+	for i := range rawValues {
+		destinations[i] = &rawValues[i]
+	}
+
+	for rows.Next() {
+		if err := rows.Scan(destinations...); err != nil {
+			return nil, fmt.Errorf("读取结果行失败：%w", err)
+		}
+		row := make([]Value, len(columns))
+		for i := range rawValues {
+			var columnType *sql.ColumnType
+			if i < len(columnTypes) {
+				columnType = columnTypes[i]
+			}
+			row[i] = decodeValue(rawValues[i], columnType, opts)
+		}
+		result.Rows = append(result.Rows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// decodeValue 把 database/sql 的标准驱动值转换为统一单元格。普通数字、布尔、
+// 时间都按文本保存，避免后续 JSON 序列化时发生精度或类型变化。
+func decodeValue(raw any, columnType *sql.ColumnType, opts decodeOptions) Value {
+	switch value := raw.(type) {
+	case nil:
+		return NullValue()
+	case []byte:
+		if opts.isBinary != nil && opts.isBinary(value, columnType) {
+			return BinaryValue(value)
+		}
+		return TextValue(string(value))
+	case string:
+		return TextValue(value)
+	case int64:
+		return TextValue(strconv.FormatInt(value, 10))
+	case float64:
+		return TextValue(strconv.FormatFloat(value, 'g', -1, 64))
+	case bool:
+		return TextValue(strconv.FormatBool(value))
+	case time.Time:
+		if opts.formatTime != nil {
+			return TextValue(opts.formatTime(value, columnType))
+		}
+		return TextValue(value.Format(time.RFC3339Nano))
+	default:
+		// database/sql 规范只允许上面几种驱动值；保留兜底分支以兼容未来变化。
+		return TextValue(fmt.Sprint(value))
+	}
+}
+
+// resultFromExec 把 Exec 的结果转换为统一结果。只有报告受影响行数的语句才会
+// 设置 HasRowsAffected；驱动不支持时忽略该信息。
+func resultFromExec(execResult sql.Result, reportAffected bool) *Result {
+	result := &Result{}
+	if !reportAffected {
+		return result
+	}
+	affected, err := execResult.RowsAffected()
+	if err != nil {
+		return result
+	}
+	result.RowsAffected = affected
+	result.HasRowsAffected = true
+	return result
+}
+
+// databaseTypeName 返回列的大写数据库类型名；列类型未知时返回空字符串。
+func databaseTypeName(columnType *sql.ColumnType) string {
+	if columnType == nil {
+		return ""
+	}
+	return columnType.DatabaseTypeName()
+}
