@@ -1,0 +1,73 @@
+# sql-x 配置示例。
+#
+# 可复制为可执行文件同级的 sql-x.yaml、用户主目录的 .sql-x.yaml、
+# /etc/sql-x/config.yaml，或通过 --config / SQL_X_CONFIG 显式指定。
+# 当前工作目录下的 sql-x.yaml 不会被自动加载。
+#
+# 优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
+# 环境变量只支持 SQL_X_CONFIG，用于指定配置文件路径。
+
+default_connection: local
+
+connections:
+  local:
+    driver: sqlite
+    # 也可以是 :memory:；其他路径对应的文件必须已经存在。
+    path: ./app.db
+
+  postgres:
+    driver: postgres
+    host: db.example.com
+    port: 5432
+    user: reporting
+    password: change-me
+    database: appdb
+    connect_timeout: 15s
+    tls:
+      mode: verify-full
+      # 省略 ca_file 时使用系统根证书；ca_file 只能与 verify-ca 或 verify-full 一起使用。
+      ca_file: /etc/ssl/certs/db-ca.pem
+
+  mysql:
+    driver: mysql
+    host: 127.0.0.1
+    port: 3306
+    user: reporting
+    password: change-me
+    database: appdb
+    # prefer：优先 TLS，服务器不支持时回退明文。
+    tls:
+      mode: prefer
+
+  mariadb:
+    driver: mariadb
+    host: 127.0.0.1
+    port: 3306
+    user: reporting
+    password: change-me
+    database: appdb
+    tls:
+      mode: require
+
+  sqlserver:
+    driver: sqlserver
+    host: 127.0.0.1
+    port: 1433
+    user: sa
+    password: change-me
+    database: appdb
+    # require 加密但不校验证书，适合自签名证书的测试环境。
+    tls:
+      mode: require
+
+  oracle:
+    driver: oracle
+    host: 127.0.0.1
+    port: 1521
+    user: reporting
+    password: change-me
+    # Oracle 在此填写服务名。
+    database: FREEPDB1
+    tls:
+      mode: verify-full
+      ca_file: /etc/ssl/certs/oracle-ca.pem

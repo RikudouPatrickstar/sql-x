@@ -137,6 +137,30 @@ func TestCandidates(t *testing.T) {
 	}
 }
 
+func TestExampleConfigParses(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile(filepath.Join("..", "..", "sql-x.example.yaml"))
+	if err != nil {
+		t.Fatalf("读取示例配置失败：%v", err)
+	}
+	cfg, err := parseConfig(data)
+	if err != nil {
+		t.Fatalf("示例配置解析失败：%v", err)
+	}
+	if cfg.DefaultConnection != "local" {
+		t.Fatalf("示例配置的 default_connection = %q", cfg.DefaultConnection)
+	}
+	if len(cfg.Connections) != 6 {
+		t.Fatalf("示例配置应包含 6 个连接，实际 %d 个", len(cfg.Connections))
+	}
+	for _, name := range []string{"local", "postgres", "mysql", "mariadb", "sqlserver", "oracle"} {
+		if _, exists := cfg.Connections[name]; !exists {
+			t.Errorf("示例配置缺少连接 %q", name)
+		}
+	}
+}
+
 func TestParseConfigStrict(t *testing.T) {
 	t.Parallel()
 

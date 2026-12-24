@@ -1,0 +1,222 @@
+# sql-x
+
+`sql-x` 是一个纯 Go 编写的命令行工具：对数据库执行单条 SQL，并把结果导出为表格、CSV、TSV、JSON、JSONL 或 Markdown。默认只允许只读查询；数据库连接定义在 YAML 配置的命名连接中，也可以用命令行参数临时覆盖。
+
+## 特性
+
+- 纯 Go 实现，可用 `CGO_ENABLED=0` 构建单二进制；SQLite 和 Oracle 不依赖外部客户端库。
+- 支持 `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle` 六种驱动。
+- SQL 可来自文件、标准输入（`-`）或 `-e/--execute`。
+- 默认只读，`INSERT`、`UPDATE`、`DELETE`、DDL 等写操作必须显式传入 `--allow-write`。
+- 输出格式：`table`、`csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）、`markdown`。
+- 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
+- YAML 配置支持多个命名连接；环境变量只支持 `SQL_X_CONFIG`（指定配置文件路径）。
+
+## 构建
+
+需要 Go 1.26 或更高版本：
+
+```bash
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o sql-x ./cmd/sql-x
+```
+
+不传 `-X main.version=...` 时，`sql-x --version` 显示 `dev`。
+
+## 快速开始
+
+```bash
+# 不使用配置文件，直接连接 SQLite 内存数据库
+sql-x -e "SELECT 1 AS n" --driver sqlite --path :memory:
+
+# 使用配置文件中的命名连接
+sql-x report.sql --connection prod --format csv > result.csv
+
+# 从标准输入读取 SQL
+cat query.sql | sql-x - --connection prod --format jsonl
+
+# 写操作需要显式允许
+sql-x update.sql --allow-write --connection prod
+
+# 临时覆盖连接地址
+sql-x -e "SELECT 1" --connection prod --host 10.0.0.8
+```
+
+SQLite 的 `path` 除 `:memory:` 外必须是已存在的数据库文件，不会自动创建新文件。
+
+## 用法
+
+```text
+sql-x [选项] <SQL_FILE>
+sql-x [选项] -e <SQL>
+```
+
+`<SQL_FILE>` 与 `-e/--execute` 必须且只能提供一个。若命令行 SQL 以 `--` 注释开头，请使用 `--execute=SQL` 形式，避免被解析为选项。
+
+| 选项 | 说明 |
+| --- | --- |
+| `<SQL_FILE>` | SQL 文件路径；使用 `-` 从标准输入读取 |
+| `-e, --execute <SQL>` | 直接执行命令行 SQL |
+| `--allow-write` | 允许执行写操作 |
+| `-c, --config <FILE>` | 指定配置文件 |
+| `-n, --connection <NAME>` | 使用配置中的命名连接 |
+| `-t, --driver <DRIVER>` | 数据库驱动 |
+| `-H, --host <HOST>` | 数据库服务器地址 |
+| `-P, --port <PORT>` | 数据库端口 |
+| `-u, --user <USER>` | 数据库用户名 |
+| `-p, --password <PASSWORD>` | 数据库密码 |
+| `-d, --database <NAME>` | 数据库名；Oracle 为服务名 |
+| `--path <PATH>` | SQLite 数据库文件路径或 `:memory:` |
+| `--tls-mode <MODE>` | TLS 模式 |
+| `--tls-ca <FILE>` | 用于校验证书的 CA 文件 |
+| `--connect-timeout <DURATION>` | 连接超时，如 `10s`、`1m`；默认 `10s`，范围 `1s` 到 `1h` |
+| `-f, --format <FORMAT>` | 输出格式 |
+| `-o, --output <FILE>` | 输出文件；`-` 表示标准输出 |
+| `--no-header` | 省略 CSV 或 TSV 表头 |
+| `-h, --help` | 显示完整帮助 |
+| `--version` | 显示版本 |
+
+退出码：`0` 表示成功、显示帮助或版本；`1` 表示运行时错误（SQL、配置、连接、执行或写入失败）；`2` 表示命令行用法错误。
+
+## 配置文件
+
+配置文件按以下顺序查找，只加载第一个存在的文件，不合并多个文件：
+
+1. `-c, --config <FILE>`
+2. 环境变量 `SQL_X_CONFIG`（空值视为未设置）
+3. 可执行文件同级的 `sql-x.yaml`
+4. 用户主目录的 `.sql-x.yaml`
+5. Unix 系统级 `/etc/sql-x/config.yaml`
+
+当前工作目录下的 `sql-x.yaml` **不会**被自动加载。显式指定或由 `SQL_X_CONFIG` 指定的文件不存在时直接报错，不回退；自动查找命中的文件如果解析失败也会直接报错。`sql-x` 不读取其他环境变量。
+
+完整示例见 [`sql-x.example.yaml`](sql-x.example.yaml)：
+
+```yaml
+default_connection: local
+
+connections:
+  local:
+    driver: sqlite
+    path: ./app.db
+
+  prod:
+    driver: postgres
+    host: db.example.com
+    port: 5432
+    user: reporting
+    password: change-me
+    database: appdb
+    connect_timeout: 15s
+    tls:
+      mode: verify-full
+      ca_file: /etc/ssl/certs/db-ca.pem
+
+  report:
+    driver: sqlserver
+    host: 127.0.0.1
+    port: 1433
+    user: sa
+    password: change-me
+    database: appdb
+    tls:
+      mode: require
+```
+
+### 字段说明
+
+| 字段 | 说明 |
+| --- | --- |
+| `driver` | `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle`；支持常见别名，如 `pg`、`sqlite3`、`mssql` |
+| `host` | 网络数据库地址，默认 `127.0.0.1` |
+| `port` | 端口，默认：PostgreSQL `5432`、MySQL/MariaDB `3306`、SQL Server `1433`、Oracle `1521` |
+| `user` | 网络数据库必填 |
+| `password` | 密码，默认空 |
+| `database` | 网络数据库必填；Oracle 为服务名 |
+| `path` | 仅 SQLite：数据库文件路径或 `:memory:`，必填 |
+| `connect_timeout` | Go duration 字符串，如 `15s`、`1m`；不接受裸数字；默认 `10s`，范围 `1s` 到 `1h` |
+| `tls.mode` | TLS 模式，默认 `prefer`；Oracle 默认 `disable` |
+| `tls.ca_file` | 自定义 CA 文件；只允许与 `verify-ca` 或 `verify-full` 一起使用，省略时使用系统根证书 |
+
+YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误和非法枚举值都会报错。SQLite 连接只接受 `driver`、`path` 和可选的 `connect_timeout`，出现网络连接字段或 `tls` 会报错；网络数据库不接受 `path`。
+
+### 连接选择与优先级
+
+未指定 `--connection` 时，依次选择：`default_connection` 指定的连接、名为 `default` 的连接、唯一的连接；存在多个连接且无法确定时报错。没有加载配置文件却指定了 `--connection` 也会报错，并列出查找过的路径。
+
+连接参数优先级：**命令行连接选项 > 选中的命名连接 > 内置默认值**。命令行选项可以只覆盖部分字段。
+
+### TLS
+
+各驱动支持的 `tls.mode`：
+
+| 驱动 | 支持的模式 |
+| --- | --- |
+| `postgres` | `disable`、`allow`、`prefer`、`require`、`verify-ca`、`verify-full` |
+| `mysql`、`mariadb`、`sqlserver` | `disable`、`prefer`、`require`、`verify-ca`、`verify-full` |
+| `oracle` | `disable`、`require`、`verify-full` |
+| `sqlite` | 不支持 TLS |
+
+模式含义：
+
+- `disable`：禁用 TLS。
+- `allow`（仅 PostgreSQL）：先尝试明文，失败后再尝试 TLS。
+- `prefer`：优先 TLS 且不校验证书；服务器不支持 TLS 时回退。PostgreSQL、MySQL、MariaDB 回退到明文，SQL Server 回退到仅加密登录包。
+- `require`：使用 TLS 加密，但不校验证书，适合自签名证书的测试环境。
+- `verify-ca`：校验证书链，不校验服务器主机名。
+- `verify-full`：同时校验证书链和服务器主机名。
+
+命令行可用 `--tls-mode`、`--tls-ca` 覆盖配置；将 `--tls-ca` 设为空字符串可以清除从配置继承的 CA 文件。
+
+## SQL 输入与只读限制
+
+- 输入必须是合法 UTF-8，开头的 UTF-8 BOM 会被忽略。
+- 末尾的空白、分号和注释（`--`、`#` 和可嵌套的 `/* ... */`）会被移除；开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符和 PostgreSQL dollar-quoted 字符串，不会误删其中的内容。
+- 每次调用只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会在建立连接前被拒绝。
+- 默认只允许查询语句：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。包含写操作、无法识别的语句会在建立连接前被拒绝，并提示添加 `--allow-write`。
+- `--allow-write` 跳过只读检查。SQL Server 的 DML 走执行路径，只报告受影响行数，不输出 `OUTPUT` 子句返回的行。
+- 只读检查基于词法分析，无法阻止查询调用的函数或存储过程产生副作用；需要强隔离时应使用只读数据库账号。
+
+## 输出
+
+| 输出选项 | 结果 |
+| --- | --- |
+| 无 | `table` 输出到标准输出 |
+| `--format FORMAT` | 指定格式输出到标准输出 |
+| `--output FILE` | 省略 `--format` 时按 `csv` 写入文件 |
+| `--format FORMAT --output FILE` | 指定格式写入文件 |
+| `--output -` | 写入标准输出 |
+| `--no-header` | 仅 `csv` 和 `tsv` 可用，省略表头行 |
+
+- 所有格式都可以写入标准输出或文件，`--output FILE` 会覆盖已有文件。
+- 成功执行后的简短状态写入 stderr，例如 `返回 2 行`、`查询成功，影响 3 行`、`查询成功`。
+- `table` 和 `markdown` 中，`NULL` 显示为 `NULL`，二进制值显示为 `<N bytes>`，换行、制表符和其他控制字符会被转义；Markdown 还会转义 `|` 和 `\`。
+- `csv` 和 `tsv` 中，`NULL` 写为空字段，二进制值写为小写并带 `0x` 前缀的十六进制字符串；需要时按 CSV 规则加引号，换行符为 `\n`。
+- `json` 输出紧凑 JSON 数组，`jsonl` 每行输出一个对象；`NULL` 为 `null`，二进制值为 `"0x..."` 字符串。普通值统一按文本保存，因此数字和日期在 JSON 中也是字符串。重复列名的后续列追加 `_2`、`_3` 等后缀。
+- 空结果集仍保留结构：`table`、`csv`、`tsv`、`markdown` 保留表头，`json` 输出 `[]`，`jsonl` 不输出内容。不返回行集的语句（如 `INSERT`、`UPDATE`、DDL）不产生 stdout 输出，只在 stderr 报告状态及受影响行数（若有）。
+
+## 实现说明与限制
+
+- PostgreSQL 使用 `pgconn` 简单查询协议，直接保留服务端文本；`bytea` 解码为二进制。
+- MySQL 与 MariaDB 使用文本协议，二进制列按列类型识别；MariaDB 的 `RETURNING` 结果会作为行集输出。
+- SQLite 使用纯 Go 的 `modernc.org/sqlite`；SQL Server 使用 `microsoft/go-mssqldb`；Oracle 使用纯 Go 的 `go-ora`。
+- SQL Server 的常见 DML 走 `Exec` 路径以获取受影响行数；DML 中的 `OUTPUT` 结果不会输出，只报告受影响行数。
+- Oracle 的 DML 自动提交。受“一次只执行一条语句”约束，Oracle 匿名 PL/SQL 块以及 SQL Server 多语句批处理不受支持。
+- 查询结果会先在内存中完整组装，再按格式输出；超大结果集应通过 SQL 自行限制行数。
+
+## 开发与测试
+
+```bash
+gofmt -l .
+go vet ./...
+go test ./...
+```
+
+默认测试不依赖外部服务，覆盖 SQL 扫描与只读检查、YAML 配置与查找、命令行解析、输出格式、SQLite 端到端流程、各驱动连接配置以及 TLS 证书链握手。
+
+如需验证真实网络数据库，可运行：
+
+```bash
+./scripts/integration-test.sh
+```
+
+脚本会通过 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，并运行 `internal/db` 中的环境变量驱动集成测试（未设置 `SQL_X_TEST_*` 时这些测试会自动跳过）。首次运行需要拉取镜像，且 Docker 环境需有足够内存。
