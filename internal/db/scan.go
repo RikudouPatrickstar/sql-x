@@ -90,6 +90,8 @@ func decodeValue(raw any, columnType *sql.ColumnType, opts decodeOptions) Value 
 		return TextValue(strconv.FormatInt(value, 10))
 	case float64:
 		return TextValue(strconv.FormatFloat(value, 'g', -1, 64))
+	case float32:
+		return TextValue(strconv.FormatFloat(float64(value), 'g', -1, 32))
 	case bool:
 		return TextValue(strconv.FormatBool(value))
 	case time.Time:
