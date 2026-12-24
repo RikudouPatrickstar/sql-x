@@ -1,0 +1,211 @@
+name: 多平台编译打包
+
+# 触发条件：
+# - 推送 v* 标签：运行测试、构建全部平台并发布 GitHub Release
+# - 手动触发：只运行测试、构建并上传 Actions 产物，不发布 Release
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# 默认仅授予读取权限，发布任务单独申请写入权限
+permissions:
+  contents: read
+
+# 手动运行的新一轮任务会取消旧任务；标签发布不取消，避免中断发布
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    name: 运行测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 检查代码格式
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [[ -n "${unformatted}" ]]; then
+            echo "以下文件未通过 gofmt 格式化：" >&2
+            echo "${unformatted}" >&2
+            exit 1
+          fi
+
+      - name: 静态检查
+        run: go vet ./...
+
+      - name: 运行单元测试与 SQLite 端到端测试
+        run: go test ./...
+
+  build:
+    name: 编译打包 ${{ matrix.goos }} / ${{ matrix.goarch }}
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: linux
+            goarch: ppc64le
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+            ext: ".exe"
+          - goos: windows
+            goarch: arm64
+            ext: ".exe"
+          - goos: freebsd
+            goarch: amd64
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 计算版本号
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          if [[ -z "${VERSION}" ]]; then
+            echo "标签名必须包含版本号，例如 v0.1.0。" >&2
+            exit 1
+          fi
+          # 归档文件名不能包含斜杠
+          ARTIFACT_VERSION="${VERSION//\//-}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "artifact_version=${ARTIFACT_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "二进制版本：${VERSION}"
+          echo "归档版本：${ARTIFACT_VERSION}"
+
+      - name: 交叉编译
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          EXT: ${{ matrix.ext }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # 关闭 CGO，确保纯 Go 交叉编译产物不依赖目标系统的动态库
+          export CGO_ENABLED=0
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o "dist/sql-x${EXT}" ./cmd/sql-x
+          ls -lh "dist/sql-x${EXT}"
+
+      - name: 打包归档
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          EXT: ${{ matrix.ext }}
+          ARTIFACT_VERSION: ${{ steps.version.outputs.artifact_version }}
+        run: |
+          set -euo pipefail
+          NAME="sql-x_${ARTIFACT_VERSION}_${GOOS}_${GOARCH}"
+          STAGE="dist/${NAME}"
+          mkdir -p "${STAGE}"
+          cp "dist/sql-x${EXT}" "${STAGE}/"
+          cp README.md "${STAGE}/"
+          cp sql-x.example.yaml "${STAGE}/"
+          if [[ -f LICENSE ]]; then
+            cp LICENSE "${STAGE}/"
+          fi
+          if [[ "${GOOS}" == "windows" ]]; then
+            # Windows 使用 zip 压缩包，其余系统使用 tar.gz
+            (cd "${STAGE}" && zip -qr "../${NAME}.zip" .)
+          else
+            tar -czf "dist/${NAME}.tar.gz" -C dist "${NAME}"
+          fi
+          rm -rf "${STAGE}"
+          ls -lh dist/*.tar.gz dist/*.zip 2>/dev/null || true
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: 发布 GitHub Release
+    needs: build
+    # 只有推送标签才发布；手动触发即使选择了标签 ref 也不会发布
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          # 拉取完整标签与提交历史，确保 gh release 能识别当前仓库与标签
+          fetch-depth: 0
+
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: 生成 SHA-256 校验文件
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          sha256sum sql-x_* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 创建或更新 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            # 标签已存在 Release 时覆盖上传产物，支持重跑任务
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "sql-x ${TAG}" \
+              --generate-notes \
+              --verify-tag
+          fi
