@@ -1,0 +1,223 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseDefaultsAndSQLSource(t *testing.T) {
+	t.Parallel()
+
+	opts, err := Parse([]string{"query.sql"})
+	if err != nil {
+		t.Fatalf("Parse() 返回错误：%v", err)
+	}
+	if !opts.HasSQLFile || opts.SQLFile != "query.sql" || opts.ExecuteSet {
+		t.Fatalf("SQL 文件参数解析不符合预期：%+v", opts)
+	}
+	if opts.AllowWrite || opts.ConfigPathSet || opts.ConnectionSet || opts.DriverSet || opts.FormatSet || opts.OutputSet || opts.NoHeader {
+		t.Fatalf("默认选项不应被标记为已设置：%+v", opts)
+	}
+
+	opts, err = Parse([]string{"-e", "SELECT 1"})
+	if err != nil {
+		t.Fatalf("Parse() 返回错误：%v", err)
+	}
+	if opts.HasSQLFile || !opts.ExecuteSet || opts.Execute != "SELECT 1" {
+		t.Fatalf("-e 参数解析不符合预期：%+v", opts)
+	}
+
+	opts, err = Parse([]string{"--execute=-- 注释开头\nSELECT 1"})
+	if err != nil {
+		t.Fatalf("--execute= 形式应支持以 -- 开头的 SQL：%v", err)
+	}
+	if !opts.ExecuteSet || opts.Execute != "-- 注释开头\nSELECT 1" {
+		t.Fatalf("--execute= 参数解析不符合预期：%+v", opts)
+	}
+
+	opts, err = Parse([]string{"-"})
+	if err != nil {
+		t.Fatalf("标准输入占位符 - 应被接受：%v", err)
+	}
+	if !opts.HasSQLFile || opts.SQLFile != "-" {
+		t.Fatalf("标准输入占位符解析不符合预期：%+v", opts)
+	}
+
+	opts, err = Parse([]string{"--", "-weird.sql"})
+	if err != nil || !opts.HasSQLFile || opts.SQLFile != "-weird.sql" {
+		t.Fatalf("-- 后的文件参数应原样解析：opts=%+v err=%v", opts, err)
+	}
+
+	// 位置参数之后的选项仍然按 GNU 风格解析。
+	opts, err = Parse([]string{"query.sql", "--driver", "sqlite", "--path", "./app.db", "--format", "json"})
+	if err != nil {
+		t.Fatalf("Parse() 返回错误：%v", err)
+	}
+	if opts.Driver != "sqlite" || !opts.DriverSet || opts.Path != "./app.db" || opts.Format != "json" {
+		t.Fatalf("位置参数后的选项解析不符合预期：%+v", opts)
+	}
+}
+
+func TestParseSQLSourceConflicts(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		args     []string
+		contains string
+	}{
+		{"没有输入", nil, "必须提供一个 SQL 文件"},
+		{"文件和执行参数同时提供", []string{"query.sql", "-e", "SELECT 1"}, "只能提供一个"},
+		{"执行参数在前文件在后", []string{"-e", "SELECT 1", "query.sql"}, "只能提供一个"},
+		{"多个 SQL 文件", []string{"a.sql", "b.sql"}, "只能提供一个 SQL 文件"},
+		{"空执行参数也属于已提供", []string{"-e", ""}, ""},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			opts, err := Parse(tt.args)
+			if tt.contains == "" {
+				if err != nil {
+					t.Fatalf("不应报错：%v", err)
+				}
+				if !opts.ExecuteSet || opts.Execute != "" {
+					t.Fatalf("-e 空字符串应被记录为已提供：%+v", opts)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.contains) {
+				t.Fatalf("错误信息应包含 %q，实际：%v", tt.contains, err)
+			}
+		})
+	}
+}
+
+func TestParseAllConnectionOverrides(t *testing.T) {
+	t.Parallel()
+
+	args := []string{
+		"query.sql",
+		"--allow-write",
+		"-c", "config.yaml",
+		"-n", "prod",
+		"-t", "postgres",
+		"-H", "db.local",
+		"-P", "5433",
+		"-u", "app",
+		"-p", "secret",
+		"-d", "appdb",
+		"--tls-mode", "verify-full",
+		"--tls-ca", "/etc/ssl/ca.pem",
+		"--connect-timeout", "15s",
+		"-f", "jsonl",
+		"-o", "result.jsonl",
+		"--no-header",
+	}
+	opts, err := Parse(args)
+	if err != nil {
+		t.Fatalf("Parse() 返回错误：%v", err)
+	}
+	if !opts.AllowWrite || opts.ConfigPath != "config.yaml" || !opts.ConfigPathSet ||
+		opts.Connection != "prod" || !opts.ConnectionSet ||
+		opts.Driver != "postgres" || !opts.DriverSet ||
+		opts.Host != "db.local" || !opts.HostSet ||
+		opts.Port != 5433 || !opts.PortSet ||
+		opts.User != "app" || !opts.UserSet ||
+		opts.Password != "secret" || !opts.PasswordSet ||
+		opts.Database != "appdb" || !opts.DatabaseSet ||
+		opts.TLSMode != "verify-full" || !opts.TLSModeSet ||
+		opts.TLSCAFile != "/etc/ssl/ca.pem" || !opts.TLSCAFileSet ||
+		opts.ConnectTimeout != 15*time.Second || !opts.TimeoutSet ||
+		opts.Format != "jsonl" || !opts.FormatSet ||
+		opts.Output != "result.jsonl" || !opts.OutputSet ||
+		!opts.NoHeader {
+		t.Fatalf("完整选项解析不符合预期：%+v", opts)
+	}
+
+	overrides := opts.Overrides()
+	if overrides.Host != "db.local" || !overrides.HostSet || overrides.Password != "secret" || !overrides.PasswordSet ||
+		overrides.ConnectTimeout != 15*time.Second || !overrides.TimeoutSet || overrides.Connection != "prod" || !overrides.ConnectionSet {
+		t.Fatalf("Overrides() 转换不符合预期：%+v", overrides)
+	}
+
+	// 显式传入零值/空值也应被标记为已设置。
+	opts, err = Parse([]string{"-e", "SELECT 1", "-p", "", "--path", "", "--tls-ca", ""})
+	if err != nil {
+		t.Fatalf("Parse() 返回错误：%v", err)
+	}
+	if !opts.PasswordSet || opts.Password != "" || !opts.PathSet || opts.Path != "" || !opts.TLSCAFileSet || opts.TLSCAFile != "" {
+		t.Fatalf("显式空值应保留 Set 标记：%+v", opts)
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		args     []string
+		contains string
+	}{
+		{"未知长选项", []string{"-e", "SELECT 1", "--unknown"}, "unknown flag"},
+		{"端口不是整数", []string{"-e", "SELECT 1", "--port", "abc"}, "invalid argument"},
+		{"超时缺少单位", []string{"-e", "SELECT 1", "--connect-timeout", "15"}, "--connect-timeout"},
+		{"超时格式错误", []string{"-e", "SELECT 1", "--connect-timeout=abc"}, "--connect-timeout"},
+		{"空超时", []string{"-e", "SELECT 1", "--connect-timeout="}, "--connect-timeout"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(tt.args)
+			if err == nil || !strings.Contains(err.Error(), tt.contains) {
+				t.Fatalf("错误信息应包含 %q，实际：%v", tt.contains, err)
+			}
+		})
+	}
+}
+
+func TestHelpAndVersion(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"--version"}} {
+		opts, err := Parse(args)
+		if err != nil {
+			t.Fatalf("Parse(%v) 返回错误：%v", args, err)
+		}
+		if !opts.Help && !opts.Version {
+			t.Fatalf("Parse(%v) 应标记帮助或版本：%+v", args, opts)
+		}
+		if opts.HasSQLFile || opts.ExecuteSet {
+			t.Fatalf("帮助或版本模式不应要求 SQL 输入：%+v", opts)
+		}
+	}
+
+	help := HelpText()
+	for _, flagName := range []string{
+		"--execute", "--allow-write", "--config", "--connection", "--driver", "--host", "--port",
+		"--user", "--password", "--database", "--path", "--tls-mode", "--tls-ca", "--connect-timeout",
+		"--format", "--output", "--no-header", "--help", "--version", "SQL_X_CONFIG",
+	} {
+		if !strings.Contains(help, flagName) {
+			t.Errorf("帮助文本缺少 %s", flagName)
+		}
+	}
+}
+
+func TestNoUnexpectedPflagErrorWrapping(t *testing.T) {
+	t.Parallel()
+
+	_, err := Parse([]string{"-e", "SELECT 1", "--unknown"})
+	if err == nil {
+		t.Fatal("未知选项应报错")
+	}
+	// pflag 返回的错误必须被包装为中文上下文，而不是直接暴露给用户。
+	if !strings.Contains(err.Error(), "解析命令行参数失败") {
+		t.Fatalf("错误应包含解析上下文：%v", err)
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		t.Fatal("自定义 --help 不应返回 flag.ErrHelp")
+	}
+}

@@ -1,0 +1,224 @@
+// Package cli 负责解析 sql-x 的命令行参数，并把结果转换为运行所需的结构。
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/spf13/pflag"
+
+	"sql-x/internal/config"
+)
+
+// Options 是解析后的命令行选项。各字段的 Set 标记用于区分“未传入”和“传入零值”，
+// 从而正确覆盖配置文件中的连接参数。
+type Options struct {
+	SQLFile    string
+	HasSQLFile bool
+
+	Execute    string
+	ExecuteSet bool
+
+	AllowWrite bool
+
+	ConfigPath    string
+	ConfigPathSet bool
+	Connection    string
+	ConnectionSet bool
+
+	Driver         string
+	DriverSet      bool
+	Host           string
+	HostSet        bool
+	Port           int
+	PortSet        bool
+	User           string
+	UserSet        bool
+	Password       string
+	PasswordSet    bool
+	Database       string
+	DatabaseSet    bool
+	Path           string
+	PathSet        bool
+	TLSMode        string
+	TLSModeSet     bool
+	TLSCAFile      string
+	TLSCAFileSet   bool
+	ConnectTimeout time.Duration
+	TimeoutSet     bool
+
+	Format    string
+	FormatSet bool
+	Output    string
+	OutputSet bool
+	NoHeader  bool
+
+	Help    bool
+	Version bool
+}
+
+// HelpText 返回完整的命令行帮助文本。
+func HelpText() string {
+	return `sql-x 对数据库执行 SQL 文件、标准输入或命令行语句，并导出查询结果。
+
+用法：
+  sql-x [选项] <SQL_FILE>
+  sql-x [选项] -e <SQL>
+
+输入（必须且只能提供一个）：
+  <SQL_FILE>                       SQL 文件路径；使用 - 从标准输入读取
+  -e, --execute <SQL>              直接执行命令行指定的 SQL
+
+执行选项：
+      --allow-write                允许执行写操作（默认仅允许只读查询）
+
+连接与配置：
+  -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找
+  -n, --connection <NAME>          使用配置文件中的命名连接
+  -t, --driver <DRIVER>            数据库驱动：postgres、mysql、mariadb、sqlite、sqlserver、oracle
+  -H, --host <HOST>                数据库服务器地址
+  -P, --port <PORT>                数据库端口
+  -u, --user <USER>                数据库用户名
+  -p, --password <PASSWORD>        数据库密码
+  -d, --database <NAME>            数据库名（Oracle 为服务名）
+      --path <PATH>                SQLite 数据库文件路径，或 :memory:
+      --tls-mode <MODE>            disable、allow、prefer、require、verify-ca、verify-full
+      --tls-ca <FILE>              用于校验证书的 CA 文件
+      --connect-timeout <DURATION> 连接超时，如 10s、1m（默认 10s，范围 1s 到 1h）
+
+输出选项：
+  -f, --format <FORMAT>            table、csv、tsv、json、jsonl、markdown（默认 table；写入文件时默认 csv）
+  -o, --output <FILE>              输出文件；使用 - 写入标准输出
+      --no-header                  省略 CSV 或 TSV 的表头行
+
+其他：
+  -h, --help                       显示帮助
+      --version                    显示版本信息
+
+配置文件：
+  查找顺序为 --config、环境变量 SQL_X_CONFIG、可执行文件同级 sql-x.yaml、
+  用户主目录 .sql-x.yaml、Unix 系统 /etc/sql-x/config.yaml。只加载第一个
+  存在的文件，不合并多个文件。数据库连接参数不通过环境变量提供。
+
+  优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
+
+示例：
+  sql-x report.sql --connection prod --format csv
+  sql-x -e "SELECT * FROM users" --driver sqlite --path ./app.db
+  sql-x update.sql --allow-write --connection prod
+  sql-x query.sql --connection prod --host 10.0.0.8 --output result.json --format json
+`
+}
+
+// Parse 解析 argv（不包含程序名）。--help 与 --version 不要求提供 SQL 输入。
+func Parse(args []string) (*Options, error) {
+	opts := &Options{}
+	fs := pflag.NewFlagSet("sql-x", pflag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.SortFlags = false
+
+	fs.StringVarP(&opts.Execute, "execute", "e", "", "直接执行命令行指定的 SQL")
+	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "允许执行写操作")
+
+	fs.StringVarP(&opts.ConfigPath, "config", "c", "", "配置文件路径")
+	fs.StringVarP(&opts.Connection, "connection", "n", "", "配置中的命名连接")
+	fs.StringVarP(&opts.Driver, "driver", "t", "", "数据库驱动")
+	fs.StringVarP(&opts.Host, "host", "H", "", "数据库服务器地址")
+	fs.IntVarP(&opts.Port, "port", "P", 0, "数据库端口")
+	fs.StringVarP(&opts.User, "user", "u", "", "数据库用户名")
+	fs.StringVarP(&opts.Password, "password", "p", "", "数据库密码")
+	fs.StringVarP(&opts.Database, "database", "d", "", "数据库名")
+	fs.StringVar(&opts.Path, "path", "", "SQLite 数据库文件路径")
+	fs.StringVar(&opts.TLSMode, "tls-mode", "", "TLS 模式")
+	fs.StringVar(&opts.TLSCAFile, "tls-ca", "", "CA 证书文件")
+	var timeoutRaw string
+	fs.StringVar(&timeoutRaw, "connect-timeout", "", "连接超时")
+
+	fs.StringVarP(&opts.Format, "format", "f", "", "输出格式")
+	fs.StringVarP(&opts.Output, "output", "o", "", "输出文件")
+	fs.BoolVar(&opts.NoHeader, "no-header", false, "省略表头")
+
+	fs.BoolVarP(&opts.Help, "help", "h", false, "显示帮助")
+	fs.BoolVar(&opts.Version, "version", false, "显示版本")
+
+	if err := fs.Parse(args); err != nil {
+		return nil, fmt.Errorf("解析命令行参数失败：%w", err)
+	}
+	if opts.Help || opts.Version {
+		return opts, nil
+	}
+
+	opts.ExecuteSet = fs.Changed("execute")
+	opts.ConfigPathSet = fs.Changed("config")
+	opts.ConnectionSet = fs.Changed("connection")
+	opts.DriverSet = fs.Changed("driver")
+	opts.HostSet = fs.Changed("host")
+	opts.PortSet = fs.Changed("port")
+	opts.UserSet = fs.Changed("user")
+	opts.PasswordSet = fs.Changed("password")
+	opts.DatabaseSet = fs.Changed("database")
+	opts.PathSet = fs.Changed("path")
+	opts.TLSModeSet = fs.Changed("tls-mode")
+	opts.TLSCAFileSet = fs.Changed("tls-ca")
+	opts.FormatSet = fs.Changed("format")
+	opts.OutputSet = fs.Changed("output")
+
+	if fs.Changed("connect-timeout") {
+		timeout, err := time.ParseDuration(timeoutRaw)
+		if err != nil {
+			return nil, fmt.Errorf("--connect-timeout 的值无效：%q 应为带单位的时长，例如 10s 或 1m", timeoutRaw)
+		}
+		opts.ConnectTimeout = timeout
+		opts.TimeoutSet = true
+	}
+
+	positionals := fs.Args()
+	if len(positionals) > 1 {
+		return nil, fmt.Errorf("只能提供一个 SQL 文件，收到了 %d 个：%s", len(positionals), strings.Join(positionals, "、"))
+	}
+	if len(positionals) == 1 {
+		opts.SQLFile = positionals[0]
+		opts.HasSQLFile = true
+	}
+
+	switch {
+	case opts.HasSQLFile && opts.ExecuteSet:
+		return nil, fmt.Errorf("SQL 文件与 --execute 只能提供一个")
+	case !opts.HasSQLFile && !opts.ExecuteSet:
+		return nil, fmt.Errorf("必须提供一个 SQL 文件（使用 - 从标准输入读取）或 --execute <SQL>")
+	}
+
+	return opts, nil
+}
+
+// Overrides 把命令行连接选项转换为配置解析层使用的覆盖结构。
+func (o *Options) Overrides() config.Overrides {
+	return config.Overrides{
+		ConfigPath:     o.ConfigPath,
+		ConfigPathSet:  o.ConfigPathSet,
+		Connection:     o.Connection,
+		ConnectionSet:  o.ConnectionSet,
+		Driver:         o.Driver,
+		DriverSet:      o.DriverSet,
+		Host:           o.Host,
+		HostSet:        o.HostSet,
+		Port:           o.Port,
+		PortSet:        o.PortSet,
+		User:           o.User,
+		UserSet:        o.UserSet,
+		Password:       o.Password,
+		PasswordSet:    o.PasswordSet,
+		Database:       o.Database,
+		DatabaseSet:    o.DatabaseSet,
+		Path:           o.Path,
+		PathSet:        o.PathSet,
+		TLSMode:        o.TLSMode,
+		TLSModeSet:     o.TLSModeSet,
+		TLSCAFile:      o.TLSCAFile,
+		TLSCAFileSet:   o.TLSCAFileSet,
+		ConnectTimeout: o.ConnectTimeout,
+		TimeoutSet:     o.TimeoutSet,
+	}
+}
