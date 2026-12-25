@@ -235,3 +235,12 @@ go test ./...
 ```
 
 脚本会通过 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，并运行 `internal/db` 中的环境变量驱动集成测试（未设置 `SQL_X_TEST_*` 时这些测试会自动跳过）。首次运行需要拉取镜像，且 Docker 环境需有足够内存。
+
+如需验证常见字段类型的解码与输出格式，可运行字段类型覆盖测试：
+
+```bash
+./scripts/type-coverage-test.sh            # 测试全部六类数据库
+./scripts/type-coverage-test.sh sqlite postgres
+```
+
+测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据，覆盖数值、布尔、字符串、二进制、日期时间、JSON、UUID 等常见字段类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestIntegrationTypeCoverage`，每个数据库测试完成后立即释放容器；SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。
