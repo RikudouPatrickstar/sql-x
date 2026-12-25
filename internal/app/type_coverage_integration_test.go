@@ -116,8 +116,8 @@ func runTypeCoverageCLI(t *testing.T, args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// TestIntegrationTypeCoverage 验证各输出格式能从真实数据库完整输出类型覆盖表。
-func TestIntegrationTypeCoverage(t *testing.T) {
+// TestTypeCoverage 验证各输出格式能从真实数据库完整输出类型覆盖表。
+func TestTypeCoverage(t *testing.T) {
 	targets := discoverTypeCoverageTargets()
 	if len(targets) == 0 {
 		t.Skip("未设置 SQL_X_TEST_* 环境变量，跳过类型覆盖端到端测试")

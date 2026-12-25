@@ -142,11 +142,11 @@ var sqlServerDecodeOptions = decodeOptions{
 	isBinary: func(_ []byte, columnType *sql.ColumnType) bool {
 		return isSQLServerBinaryType(databaseTypeName(columnType))
 	},
-	formatBytes: func(raw []byte, columnType *sql.ColumnType) (Value, bool) {
+	formatBytes: func(raw []byte, columnType *sql.ColumnType) (Value, bool, error) {
 		if strings.ToUpper(databaseTypeName(columnType)) == "UNIQUEIDENTIFIER" && len(raw) == 16 {
-			return TextValue(formatUUIDBytes(raw)), true
+			return TextValue(formatUUIDBytes(raw)), true, nil
 		}
-		return Value{}, false
+		return Value{}, false, nil
 	},
 	formatTime: formatSQLServerTime,
 }

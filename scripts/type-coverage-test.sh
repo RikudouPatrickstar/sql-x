@@ -126,7 +126,7 @@ debug_dump_conn() {
 run_tests() {
   local label="$1"
   echo "运行 ${label} 类型覆盖测试..."
-  go test ./internal/db ./internal/app -run '^TestIntegrationTypeCoverage' -count=1 -v
+  go test ./internal/db ./internal/app -run '^TestTypeCoverage' -count=1 -v
 }
 
 for target in "${TARGETS[@]}"; do

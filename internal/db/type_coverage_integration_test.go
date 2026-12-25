@@ -133,8 +133,8 @@ func mustDecodeHex(t *testing.T, value string) []byte {
 	return decoded
 }
 
-// TestIntegrationTypeCoverage 验证各驱动把常见字段类型解码为统一的文本或二进制单元格。
-func TestIntegrationTypeCoverage(t *testing.T) {
+// TestTypeCoverage 验证各驱动把常见字段类型解码为统一的文本或二进制单元格。
+func TestTypeCoverage(t *testing.T) {
 	if path := os.Getenv("SQL_X_TEST_SQLITE_PATH"); path != "" {
 		t.Run("sqlite", func(t *testing.T) {
 			conn, err := Open(context.Background(), Config{
@@ -226,9 +226,9 @@ func checkPostgresTypeCoverage(t *testing.T, c *typeCoverageResult) {
 		"c_int":         "2147483647",
 		"c_bigint":      "9223372036854775807",
 		"c_numeric":     "12345678901234567890.1234567890",
-		"c_real":        "3.1415925",
+		"c_real":        "3.141592502593994",
 		"c_double":      "3.141592653589793",
-		"c_bool":        "t",
+		"c_bool":        "true",
 		"c_char":        "ab   ",
 		"c_varchar":     "张三 😀 O'Reilly",
 		"c_text":        "line1\nline2\ttab|pipe\\slash",
@@ -236,7 +236,7 @@ func checkPostgresTypeCoverage(t *testing.T, c *typeCoverageResult) {
 		"c_time":        "03:04:05.123456",
 		"c_timetz":      "03:04:05.123456+08",
 		"c_timestamp":   "2025-01-02 03:04:05.123456",
-		"c_timestamptz": "2025-01-01 19:04:05.123456+00",
+		"c_timestamptz": "2025-01-01 19:04:05.123456+00:00",
 		"c_interval":    "1 year 2 mons 3 days 04:05:06",
 		"c_uuid":        "123e4567-e89b-12d3-a456-426614174000",
 		"c_json":        `{"a":1,"name":"张三"}`,
@@ -263,7 +263,7 @@ func checkPostgresTypeCoverage(t *testing.T, c *typeCoverageResult) {
 		"c_numeric":     "-0.0000000001",
 		"c_real":        "-0.5",
 		"c_double":      "1e+100",
-		"c_bool":        "f",
+		"c_bool":        "false",
 		"c_char":        "     ",
 		"c_varchar":     "",
 		"c_text":        "",
@@ -271,7 +271,7 @@ func checkPostgresTypeCoverage(t *testing.T, c *typeCoverageResult) {
 		"c_time":        "00:00:00",
 		"c_timetz":      "00:00:00+00",
 		"c_timestamp":   "1970-01-01 00:00:00",
-		"c_timestamptz": "1970-01-01 00:00:00+00",
+		"c_timestamptz": "1970-01-01 00:00:00+00:00",
 		"c_interval":    "00:00:00",
 		"c_uuid":        "00000000-0000-0000-0000-000000000000",
 		"c_json":        "null",
@@ -436,17 +436,15 @@ func checkSQLServerTypeCoverage(t *testing.T, c *typeCoverageResult) {
 
 func checkOracleTypeCoverage(t *testing.T, c *typeCoverageResult) {
 	c.t.Helper()
-	// 已知问题：go-ora v2.9.0 把 Oracle 原生 JSON 列描述为 OCIBlobLocator，sql-x 当前
-	// 会将其按二进制输出为十六进制，因此这里断言的是当前行为，后续修复时需改为文本 JSON。
 	c.checkFullRow(0, map[string]string{
 		"id":              "1",
 		"c_int":           "2147483647",
 		"c_bigint":        "9223372036854775807",
 		"c_smallint":      "-32768",
-		"c_number":        "12345678901234567890.123456789",
-		"c_binary_float":  "3.14159",
+		"c_number":        "12345678901234567890.1234567890",
+		"c_binary_float":  "3.141590118408203",
 		"c_binary_double": "3.141592653589793",
-		"c_bool":          "1",
+		"c_bool":          "true",
 		"c_char":          "ab   ",
 		"c_varchar":       "张三 😀 O'Reilly",
 		"c_nvarchar":      "张三 😀",
@@ -456,12 +454,12 @@ func checkOracleTypeCoverage(t *testing.T, c *typeCoverageResult) {
 		"c_timestamp":     "2025-01-02 03:04:05.123456",
 		"c_tstz":          "2025-01-02 03:04:05.123456+08:00",
 		"c_tsltz":         "2025-01-01 19:04:05.123456",
-		"c_interval_ym":   "+01-02",
-		"c_interval_ds":   "+03 04:05:06.123456",
+		"c_interval_ym":   "01-02",
+		"c_interval_ds":   "03 04:05:06.123456",
+		"c_json":          `{"a":1,"name":"张三"}`,
 	}, map[string][]byte{
 		"c_raw":  mustDecodeHex(t, "00ff10deadbeef"),
 		"c_blob": mustDecodeHex(t, "00ff10deadbeef"),
-		"c_json": mustDecodeHex(t, "7b2261223a312c226e616d65223a22e5bca0e4b889227d"),
 	})
 	c.checkNullRow(1)
 
@@ -473,20 +471,20 @@ func checkOracleTypeCoverage(t *testing.T, c *typeCoverageResult) {
 		"c_number":        "-0.0000000001",
 		"c_binary_float":  "0",
 		"c_binary_double": "-0.5",
-		"c_bool":          "0",
+		"c_bool":          "false",
 		"c_date":          "1970-01-01 00:00:00",
 		"c_timestamp":     "1970-01-01 00:00:00",
 		"c_tstz":          "1970-01-01 00:00:00+00:00",
 		"c_tsltz":         "1970-01-01 00:00:00",
-		"c_interval_ym":   "+00-00",
-		"c_interval_ds":   "+00 00:00:00.000000",
+		"c_interval_ym":   "00-00",
+		"c_interval_ds":   "00 00:00:00.0",
+		"c_json":          "null",
 	})
-	// Oracle 中空字符串等价于 NULL；EMPTY_CLOB()/EMPTY_BLOB() 经 go-ora 返回也为 NULL。
+	// Oracle 中空字符串等价于 NULL；EMPTY_CLOB()/EMPTY_BLOB() 经官方驱动返回也为 NULL。
 	for _, column := range []string{
 		"c_char", "c_varchar", "c_nvarchar", "c_clob", "c_nclob", "c_blob",
 	} {
 		c.requireNull(2, column)
 	}
 	c.requireBinary(2, "c_raw", []byte{0x00})
-	c.requireBinary(2, "c_json", mustDecodeHex(t, "6e756c6c"))
 }

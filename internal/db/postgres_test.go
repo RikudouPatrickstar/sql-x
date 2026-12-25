@@ -2,80 +2,14 @@ package db
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
+
+	"sql-x/internal/sqlscan"
 )
-
-func TestDecodeBytea(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name    string
-		raw     string
-		want    []byte
-		wantErr bool
-	}{
-		{name: "空 bytea", raw: `\x`, want: []byte{}},
-		{name: "十六进制", raw: `\xdeadBEEF`, want: []byte{0xde, 0xad, 0xbe, 0xef}},
-		{name: "十六进制零字节", raw: `\x00ff`, want: []byte{0x00, 0xff}},
-		{name: "旧式纯文本", raw: `hello`, want: []byte("hello")},
-		{name: "旧式双反斜杠", raw: `a\\b`, want: []byte(`a\b`)},
-		{name: "旧式八进制", raw: `a\000b\377c`, want: []byte{'a', 0x00, 'b', 0xff, 'c'}},
-		{name: "奇数十六进制", raw: `\xabc`, wantErr: true},
-		{name: "非法十六进制", raw: `\xzz`, wantErr: true},
-		{name: "非法转义", raw: `a\q`, wantErr: true},
-		{name: "八进制超出范围", raw: `\400`, wantErr: true},
-	}
-	for _, tt := range cases {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := decodeBytea([]byte(tt.raw))
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("decodeBytea(%q) 应返回错误，实际得到 %v", tt.raw, got)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("decodeBytea(%q) 返回错误：%v", tt.raw, err)
-			}
-			if !bytes.Equal(got, tt.want) {
-				t.Fatalf("decodeBytea(%q) = %v，期望 %v", tt.raw, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestPostgresValue(t *testing.T) {
-	t.Parallel()
-
-	nullValue, err := postgresValue(nil, 25)
-	if err != nil || nullValue.Kind != KindNull {
-		t.Fatalf("NULL 转换不符合预期：value=%+v err=%v", nullValue, err)
-	}
-
-	text, err := postgresValue([]byte("123.4500"), 1700)
-	if err != nil || text.Kind != KindText || text.Text != "123.4500" {
-		t.Fatalf("数值文本应原样保留：value=%+v err=%v", text, err)
-	}
-
-	binary, err := postgresValue([]byte(`\x0102`), postgresByteaOID)
-	if err != nil || binary.Kind != KindBinary || !bytes.Equal(binary.Bytes, []byte{1, 2}) {
-		t.Fatalf("bytea 转换不符合预期：value=%+v err=%v", binary, err)
-	}
-
-	if _, err := postgresValue([]byte(`\xzz`), postgresByteaOID); err == nil {
-		t.Fatal("非法 bytea 应返回错误")
-	}
-
-	// 数组中的 bytea（OID 1001）按服务端文本保留。
-	array, err := postgresValue([]byte(`{"\\x0102"}`), 1001)
-	if err != nil || array.Kind != KindText {
-		t.Fatalf("bytea 数组应按文本处理：value=%+v err=%v", array, err)
-	}
-}
 
 func TestPostgresConnConfig(t *testing.T) {
 	t.Parallel()
@@ -96,11 +30,14 @@ func TestPostgresConnConfig(t *testing.T) {
 	}
 	if pgConfig.Host != "db.local" || pgConfig.Port != 5433 || pgConfig.Database != "appdb" ||
 		pgConfig.User != "app" || pgConfig.Password != "p@ss word" || pgConfig.TLSConfig != nil {
-		t.Fatalf("pgconn 配置不符合预期：host=%q port=%d db=%q user=%q tls=%v",
+		t.Fatalf("pgx 配置不符合预期：host=%q port=%d db=%q user=%q tls=%v",
 			pgConfig.Host, pgConfig.Port, pgConfig.Database, pgConfig.User, pgConfig.TLSConfig)
 	}
 	if pgConfig.ConnectTimeout != 7*time.Second {
 		t.Fatalf("ConnectTimeout = %s", pgConfig.ConnectTimeout)
+	}
+	if pgConfig.DefaultQueryExecMode != pgx.QueryExecModeSimpleProtocol {
+		t.Fatalf("DefaultQueryExecMode = %v，期望简单查询协议", pgConfig.DefaultQueryExecMode)
 	}
 
 	// prefer 在没有 CA 时应能生成 TLS 配置及明文回退。
@@ -166,26 +103,73 @@ func TestPostgresConnConfig(t *testing.T) {
 	}
 }
 
-func TestPostgresReportsAffected(t *testing.T) {
+func TestPostgresStatementClassification(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		sql  string
-		tag  string
-		want bool
-	}{
-		{"INSERT INTO t VALUES (1)", "INSERT 0 1", true},
-		{"UPDATE t SET x = 1", "UPDATE 0", true},
-		{"DELETE FROM t", "DELETE 3", true},
-		{"WITH x AS (SELECT 1) DELETE FROM t", "DELETE 1", true},
-		{"MERGE INTO t USING s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET x = 1", "MERGE 2", true},
-		{"CREATE TABLE t (id INT)", "CREATE TABLE", false},
-		{"DROP TABLE t", "DROP TABLE", false},
-		{"SET client_encoding = 'UTF8'", "SET", false},
-	}
-	for _, tt := range cases {
-		if got := postgresReportsAffected(tt.sql, pgconn.NewCommandTag(tt.tag)); got != tt.want {
-			t.Errorf("postgresReportsAffected(%q, %q) = %v，期望 %v", tt.sql, tt.tag, got, tt.want)
+	for _, sql := range []string{
+		"SELECT 1",
+		"VALUES (1, 'a')",
+		"TABLE t",
+		"SHOW server_version",
+		"EXPLAIN SELECT 1",
+		"WITH c AS (SELECT 1) SELECT * FROM c",
+		"WITH c AS (SELECT 1) VALUES (1)",
+		"INSERT INTO t VALUES (1) RETURNING id",
+		"UPDATE t SET x = 1 RETURNING id",
+		"DELETE FROM t RETURNING id",
+		"WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c RETURNING *",
+	} {
+		info := sqlscan.Analyze(sql)
+		if !postgresReturnsRows(info) {
+			t.Errorf("%q 应走查询路径", sql)
 		}
+	}
+	for _, sql := range []string{
+		"INSERT INTO t VALUES (1)",
+		"UPDATE t SET x = 1",
+		"DELETE FROM t",
+		"WITH c AS (SELECT 1) DELETE FROM t",
+		"CREATE TABLE t (id INT)",
+		"DROP TABLE t",
+		"SET client_encoding = 'UTF8'",
+	} {
+		info := sqlscan.Analyze(sql)
+		if postgresReturnsRows(info) {
+			t.Errorf("%q 不应走查询路径", sql)
+		}
+	}
+
+	for sql, want := range map[string]bool{
+		"INSERT INTO t VALUES (1)":              true,
+		"UPDATE t SET x = 1":                    true,
+		"DELETE FROM t":                         true,
+		"WITH c AS (SELECT 1) DELETE FROM t":    true,
+		"MERGE INTO t USING s ON (t.id = s.id)": true,
+		"INSERT INTO t VALUES (1) RETURNING id": false,
+		"CREATE TABLE t (id INT)":               false,
+		"DROP TABLE t":                          false,
+		"SET client_encoding = 'UTF8'":          false,
+	} {
+		if got := postgresReportsAffected(sqlscan.Analyze(sql)); got != want {
+			t.Errorf("postgresReportsAffected(%q) = %v，期望 %v", sql, got, want)
+		}
+	}
+}
+
+func TestFormatPostgresTime(t *testing.T) {
+	t.Parallel()
+
+	value := time.Date(2025, 1, 2, 3, 4, 5, 123456000, time.FixedZone("+08:00", 8*3600))
+	if got := formatPostgresTimeByType(value, "DATE"); got != "2025-01-02" {
+		t.Fatalf("DATE 格式化 = %q", got)
+	}
+	if got := formatPostgresTimeByType(value, "TIMESTAMP"); got != "2025-01-02 03:04:05.123456" {
+		t.Fatalf("TIMESTAMP 格式化 = %q", got)
+	}
+	if got := formatPostgresTimeByType(value, "TIMESTAMPTZ"); got != "2025-01-01 19:04:05.123456+00:00" {
+		t.Fatalf("TIMESTAMPTZ 格式化 = %q", got)
+	}
+	if !strings.HasPrefix(formatPostgresTimeByType(time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC), "TIMESTAMP"), "2025-01-02 03:04:05") {
+		t.Fatal("无小数秒的 TIMESTAMP 格式化不符合预期")
 	}
 }

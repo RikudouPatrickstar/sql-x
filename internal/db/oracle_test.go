@@ -1,7 +1,8 @@
 package db
 
 import (
-	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,73 +23,98 @@ func oracleTestConfig() Config {
 	}
 }
 
-func TestOracleConnConfig(t *testing.T) {
+func TestOracleDriverConfig(t *testing.T) {
 	t.Parallel()
 
-	parsedURL := func(t *testing.T, dsn string) (*url.URL, url.Values) {
-		t.Helper()
-		u, err := url.Parse(dsn)
-		if err != nil {
-			t.Fatalf("连接串不是合法 URL：%v", err)
-		}
-		return u, u.Query()
-	}
-
 	cfg := oracleTestConfig()
-	dsn, tlsConfig, err := oracleConnConfig(cfg)
+	driverConfig, walletDir, err := oracleDriverConfig(cfg)
 	if err != nil {
-		t.Fatalf("oracleConnConfig() 返回错误：%v", err)
+		t.Fatalf("oracleDriverConfig() 返回错误：%v", err)
 	}
-	if tlsConfig != nil {
-		t.Fatal("disable 模式不应返回 TLS 配置")
+	if walletDir != "" {
+		t.Fatalf("disable 模式不应创建 wallet 目录：%q", walletDir)
 	}
-	u, query := parsedURL(t, dsn)
-	password, _ := u.User.Password()
-	if u.User.Username() != "app" || password != "p@ss word:/?#" || u.Host != "db.local:1522" || strings.TrimPrefix(u.Path, "/") != "FREEPDB1" {
-		t.Fatalf("连接串目标不符合预期：user=%q host=%q path=%q", u.User.Username(), u.Host, u.Path)
+	wantDescriptor := "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db.local)(PORT=1522))(CONNECT_DATA=(SERVICE_NAME=FREEPDB1)))"
+	if driverConfig.ConnectDescriptor != wantDescriptor {
+		t.Fatalf("ConnectDescriptor = %q，期望 %q", driverConfig.ConnectDescriptor, wantDescriptor)
 	}
-	if query.Get("SSL") != "" || query.Get("CONNECT TIMEOUT") != "9" {
-		t.Fatalf("disable 模式的选项不符合预期：%v", query)
+	if driverConfig.Credentials.User != "app" || driverConfig.Credentials.Password != "p@ss word:/?#" {
+		t.Fatalf("凭据配置不符合预期：user=%q password=%q",
+			driverConfig.Credentials.User, driverConfig.Credentials.Password)
+	}
+	if driverConfig.ConnectionProperties.ConnectTimeout != 9 ||
+		driverConfig.ConnectionProperties.TransportConnectTimeout != 9 {
+		t.Fatalf("连接超时配置不符合预期：%+v", driverConfig.ConnectionProperties)
+	}
+	if driverConfig.ConnectionProperties.WalletLocation != "" {
+		t.Fatalf("disable 模式不应设置 WalletLocation：%q", driverConfig.ConnectionProperties.WalletLocation)
 	}
 
 	requireCfg := cfg
 	requireCfg.TLSMode = "require"
-	dsn, tlsConfig, err = oracleConnConfig(requireCfg)
+	requireConfig, requireWallet, err := oracleDriverConfig(requireCfg)
 	if err != nil {
 		t.Fatalf("require 配置失败：%v", err)
 	}
-	_, query = parsedURL(t, dsn)
-	if query.Get("SSL") != "enable" || query.Get("SSL VERIFY") != "false" {
-		t.Fatalf("require 的 SSL 选项不符合预期：%v", query)
+	if requireWallet != "" {
+		t.Fatalf("require 模式不应创建 wallet 目录：%q", requireWallet)
 	}
-	if tlsConfig == nil || !tlsConfig.InsecureSkipVerify || tlsConfig.ServerName != "db.local" {
-		t.Fatalf("require 的 TLS 配置不符合预期：%+v", tlsConfig)
+	if !strings.Contains(requireConfig.ConnectDescriptor, "(PROTOCOL=TCPS)") ||
+		!strings.Contains(requireConfig.ConnectDescriptor, "(SSL_SERVER_DN_MATCH=NO)") {
+		t.Fatalf("require 模式应使用 TCPS 并关闭 DN 匹配：%s", requireConfig.ConnectDescriptor)
 	}
 
 	verifyCfg := cfg
 	verifyCfg.TLSMode = "verify-full"
-	dsn, tlsConfig, err = oracleConnConfig(verifyCfg)
+	verifyConfig, verifyWallet, err := oracleDriverConfig(verifyCfg)
 	if err != nil {
 		t.Fatalf("verify-full 配置失败：%v", err)
 	}
-	_, query = parsedURL(t, dsn)
-	if query.Get("SSL") != "enable" || query.Get("SSL VERIFY") != "true" {
-		t.Fatalf("verify-full 的 SSL 选项不符合预期：%v", query)
+	if verifyWallet != "" {
+		t.Fatalf("未配置 CA 时不应创建 wallet 目录：%q", verifyWallet)
 	}
-	if tlsConfig == nil || tlsConfig.InsecureSkipVerify || tlsConfig.RootCAs == nil {
-		t.Fatalf("verify-full 的 TLS 配置不符合预期：%+v", tlsConfig)
+	if !strings.Contains(verifyConfig.ConnectDescriptor, "(PROTOCOL=TCPS)") ||
+		!strings.Contains(verifyConfig.ConnectDescriptor, "(SSL_SERVER_DN_MATCH=YES)") {
+		t.Fatalf("verify-full 模式应使用 TCPS 并开启 DN 匹配：%s", verifyConfig.ConnectDescriptor)
+	}
+	if verifyConfig.ConnectionProperties.WalletLocation != "" {
+		t.Fatalf("未配置 CA 时应使用系统根证书，实际 WalletLocation=%q",
+			verifyConfig.ConnectionProperties.WalletLocation)
+	}
+
+	ca := newTestCA(t, "oracle ca")
+	caFile := writePEMFile(t, ca.pem)
+	verifyCA := verifyCfg
+	verifyCA.TLSCAFile = caFile
+	verifyCAConfig, caWalletDir, err := oracleDriverConfig(verifyCA)
+	if err != nil {
+		t.Fatalf("带 CA 的 verify-full 配置失败：%v", err)
+	}
+	if caWalletDir == "" {
+		t.Fatal("配置 CA 时应创建临时 wallet 目录")
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(caWalletDir) })
+	if verifyCAConfig.ConnectionProperties.WalletLocation != caWalletDir {
+		t.Fatalf("WalletLocation = %q，期望 %q", verifyCAConfig.ConnectionProperties.WalletLocation, caWalletDir)
+	}
+	walletPEM, err := os.ReadFile(filepath.Join(caWalletDir, "ewallet.pem"))
+	if err != nil {
+		t.Fatalf("读取临时 wallet 文件失败：%v", err)
+	}
+	if string(walletPEM) != string(ca.pem) {
+		t.Fatal("临时 wallet 中的 ewallet.pem 内容应与 CA 文件一致")
 	}
 
 	badCA := verifyCfg
 	badCA.TLSCAFile = "/definitely/missing/ca.pem"
-	if _, _, err := oracleConnConfig(badCA); err == nil || !strings.Contains(err.Error(), "读取 CA 证书文件") {
+	if _, _, err := oracleDriverConfig(badCA); err == nil || !strings.Contains(err.Error(), "读取 CA 证书文件") {
 		t.Fatalf("不存在的 CA 文件应报错，实际：%v", err)
 	}
 
 	for _, mode := range []string{"allow", "prefer", "verify-ca", "bogus"} {
 		unsupported := cfg
 		unsupported.TLSMode = mode
-		if _, _, err := oracleConnConfig(unsupported); err == nil || !strings.Contains(err.Error(), "不支持 TLS 模式") {
+		if _, _, err := oracleDriverConfig(unsupported); err == nil || !strings.Contains(err.Error(), "不支持 TLS 模式") {
 			t.Errorf("Oracle 不应接受 TLS 模式 %q，实际：%v", mode, err)
 		}
 	}
@@ -142,12 +168,12 @@ func TestOracleStatementClassification(t *testing.T) {
 func TestOracleTypeHelpers(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"RAW", "LongRaw", "LONG RAW", "OCIBlobLocator", "BLOB"} {
+	for _, name := range []string{"RAW", "LONG RAW", "BLOB"} {
 		if !isOracleBinaryType(name) {
 			t.Errorf("%s 应识别为二进制类型", name)
 		}
 	}
-	for _, name := range []string{"VARCHAR", "CHAR", "NUMBER", "CLOB", "LongVarChar", "DATE", "TIMESTAMP", ""} {
+	for _, name := range []string{"VARCHAR2", "CHAR", "NUMBER", "CLOB", "JSON", "DATE", "TIMESTAMP", ""} {
 		if isOracleBinaryType(name) {
 			t.Errorf("%s 不应识别为二进制类型", name)
 		}
@@ -157,31 +183,25 @@ func TestOracleTypeHelpers(t *testing.T) {
 	if got := formatOracleTimeByType(value, "DATE"); got != "2025-01-02 03:04:05" {
 		t.Fatalf("DATE 格式化 = %q", got)
 	}
-	if got := formatOracleTimeByType(value, "TimeStampDTY"); got != "2025-01-02 03:04:05.123456" {
-		t.Fatalf("TimeStampDTY 格式化 = %q", got)
-	}
 	if got := formatOracleTimeByType(value, "TIMESTAMP"); got != "2025-01-02 03:04:05.123456" {
 		t.Fatalf("TIMESTAMP 格式化 = %q", got)
 	}
 	shanghai := time.Date(2025, 1, 2, 3, 4, 5, 123456000, time.FixedZone("+08:00", 8*3600))
-	if got := formatOracleTimeByType(shanghai, "TimeStampTZ_DTY"); got != "2025-01-02 03:04:05.123456+08:00" {
-		t.Fatalf("TimeStampTZ_DTY 格式化 = %q", got)
+	if got := formatOracleTimeByType(shanghai, "TIMESTAMP WITH TIME ZONE"); got != "2025-01-02 03:04:05.123456+08:00" {
+		t.Fatalf("TIMESTAMP WITH TIME ZONE 格式化 = %q", got)
 	}
-	if got := formatOracleTimeByType(shanghai, "TIMESTAMPTZ"); got != "2025-01-02 03:04:05.123456+08:00" {
-		t.Fatalf("TIMESTAMPTZ 格式化 = %q", got)
-	}
-	if got := formatOracleTimeByType(value, "TimeStampLTZ_DTY"); got != "2025-01-02 03:04:05.123456" {
-		t.Fatalf("TimeStampLTZ_DTY 格式化 = %q", got)
+	if got := formatOracleTimeByType(shanghai, "TIMESTAMP WITH LOCAL TIME ZONE"); got != "2025-01-01 19:04:05.123456" {
+		t.Fatalf("TIMESTAMP WITH LOCAL TIME ZONE 格式化 = %q", got)
 	}
 }
 
 func TestDecodeValueFloat32(t *testing.T) {
 	t.Parallel()
 
-	if got := decodeValue(float32(1.5), nil, decodeOptions{}); got.Kind != KindText || got.Text != "1.5" {
-		t.Fatalf("float32 转换不符合预期：%+v", got)
+	if got, err := decodeValue(float32(1.5), nil, decodeOptions{}); err != nil || got.Kind != KindText || got.Text != "1.5" {
+		t.Fatalf("float32 转换不符合预期：%+v err=%v", got, err)
 	}
-	if got := decodeValue(float32(0.1), nil, decodeOptions{}); got.Kind != KindText || got.Text != "0.1" {
-		t.Fatalf("float32 应使用 32 位精度格式化：%+v", got)
+	if got, err := decodeValue(float32(0.1), nil, decodeOptions{}); err != nil || got.Kind != KindText || got.Text != "0.1" {
+		t.Fatalf("float32 应使用 32 位精度格式化：%+v err=%v", got, err)
 	}
 }
