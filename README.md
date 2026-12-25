@@ -10,7 +10,7 @@
 - 默认只读，`INSERT`、`UPDATE`、`DELETE`、DDL 等写操作必须显式传入 `--allow-write`。
 - 输出格式：`table`、`csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）、`markdown`。
 - 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
-- YAML 配置支持多个命名连接；环境变量只支持 `SQL_X_CONFIG`（指定配置文件路径）。
+- YAML 配置支持多个命名连接；配置文件路径可由 `SQL_X_CONFIG` 指定。
 
 ## 下载与发布
 
@@ -102,7 +102,9 @@ sql-x [选项] -e <SQL>
 4. 用户主目录的 `.sql-x.yaml`
 5. Unix 系统级 `/etc/sql-x/config.yaml`
 
-当前工作目录下的 `sql-x.yaml` **不会**被自动加载。显式指定或由 `SQL_X_CONFIG` 指定的文件不存在时直接报错，不回退；自动查找命中的文件如果解析失败也会直接报错。`sql-x` 不读取其他环境变量。
+当前工作目录下的 `sql-x.yaml` **不会**被自动加载。显式指定或由 `SQL_X_CONFIG` 指定的文件不存在时直接报错，不回退；自动查找命中的文件如果解析失败也会直接报错。
+
+`sql-x` 自身只读取 `SQL_X_CONFIG` 这一个环境变量，数据库连接参数不通过环境变量提供；Oracle 官方驱动运行时可能读取其自身的 `ORACLE_GO_*` 等环境变量，这些变量不属于 `sql-x` 配置。
 
 完整示例见 [`sql-x.example.yaml`](sql-x.example.yaml)：
 
@@ -176,13 +178,13 @@ YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误
 - `disable`：禁用 TLS。
 - `allow`（仅 PostgreSQL）：先尝试明文，失败后再尝试 TLS。
 - `prefer`：优先 TLS 且不校验证书；服务器不支持 TLS 时回退。PostgreSQL、MySQL、MariaDB 回退到明文，SQL Server 回退到仅加密登录包。
-- `require`：使用 TLS 加密，但不校验证书，适合自签名证书的测试环境。
+- `require`：非 Oracle 驱动使用 TLS 加密但不校验证书，适合自签名证书的测试环境；Oracle 的语义见下文。
 - `verify-ca`：校验证书链，不校验服务器主机名。
 - `verify-full`：同时校验证书链和服务器主机名。
 
 命令行可用 `--tls-mode`、`--tls-ca` 覆盖配置；将 `--tls-ca` 设为空字符串可以清除从配置继承的 CA 文件。
 
-Oracle 使用官方驱动，TCPS 连接始终校验证书链：`require` 只关闭服务器主机名/DN 匹配，证书仍须由系统根证书信任；`verify-full` 同时校验证书链与服务器主机名，配置 `tls.ca_file` 时会作为临时 `ewallet.pem` 交给官方驱动加载。
+Oracle 使用官方驱动，TCPS 连接始终校验证书链：`require` 只关闭服务器主机名/DN 匹配，证书仍须由系统根证书信任；`verify-full` 同时校验证书链与服务器主机名，配置 `tls.ca_file` 时会作为临时 `ewallet.pem` 交给官方驱动加载，未配置时使用系统根证书。
 
 ## SQL 输入与只读限制
 
@@ -228,7 +230,7 @@ go vet ./...
 go test ./...
 ```
 
-默认测试不依赖外部服务，覆盖 SQL 扫描与只读检查、YAML 配置与查找、命令行解析、输出格式、SQLite 端到端流程、各驱动连接配置以及 TLS 证书链握手。CI 流水线在推送 `v*` 标签或手动触发时运行格式检查、`go vet` 和这些测试，并交叉编译全部发布平台。
+默认测试不依赖外部服务，覆盖 SQL 扫描与只读检查、YAML 配置与查找、命令行解析、输出格式、SQLite 端到端流程、各驱动连接配置、标准 TLS 证书链握手以及 Oracle 临时 wallet 配置。CI 流水线在推送 `v*` 标签或手动触发时运行格式检查、`go vet` 和这些测试，并交叉编译全部发布平台。
 
 如需验证真实网络数据库，可运行：
 
@@ -236,7 +238,7 @@ go test ./...
 ./scripts/integration-test.sh
 ```
 
-脚本会通过 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，并运行 `internal/db` 中的环境变量驱动集成测试（未设置 `SQL_X_TEST_*` 时这些测试会自动跳过）。首次运行需要拉取镜像，且 Docker 环境需有足够内存。
+脚本会通过 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，并运行 `internal/db` 中的 `TestIntegration*` 集成测试（未设置 `SQL_X_TEST_*` 时这些测试会自动跳过）。首次运行需要拉取镜像，且 Docker 环境需有足够内存。集成测试使用普通 TCP 连接，不包含 Oracle TCPS 真实握手测试。
 
 如需验证常见字段类型的解码与输出格式，可运行字段类型覆盖测试：
 
@@ -245,4 +247,4 @@ go test ./...
 ./scripts/type-coverage-test.sh sqlite postgres
 ```
 
-测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据，覆盖数值、布尔、字符串、二进制、日期时间、JSON、UUID 等常见字段类型；Oracle 测试数据不包含官方驱动未支持的 `XMLTYPE` 等类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestTypeCoverage`，每个数据库测试完成后立即释放容器；SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。
+测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据，按各数据库支持情况覆盖数值、布尔、字符串、二进制、日期时间、JSON 等常见类型及部分数据库特有类型（如 PostgreSQL 的数组/枚举、MariaDB 的 UUID/INET6、SQL Server 的 `UNIQUEIDENTIFIER` 等）；Oracle 测试数据不包含官方驱动未支持的 `XMLTYPE` 等类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestTypeCoverage`，每个数据库测试完成后立即释放容器；SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。

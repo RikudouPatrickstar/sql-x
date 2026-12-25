@@ -100,7 +100,8 @@ func HelpText() string {
 配置文件：
   查找顺序为 --config、环境变量 SQL_X_CONFIG、可执行文件同级 sql-x.yaml、
   用户主目录 .sql-x.yaml、Unix 系统 /etc/sql-x/config.yaml。只加载第一个
-  存在的文件，不合并多个文件。数据库连接参数不通过环境变量提供。
+  存在的文件，不合并多个文件。sql-x 自身只读取 SQL_X_CONFIG，不通过环境变量
+  提供连接参数；Oracle 官方驱动可能读取其自身的 ORACLE_GO_* 环境变量。
 
   优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
 

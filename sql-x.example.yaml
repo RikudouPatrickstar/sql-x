@@ -5,7 +5,8 @@
 # 当前工作目录下的 sql-x.yaml 不会被自动加载。
 #
 # 优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
-# 环境变量只支持 SQL_X_CONFIG，用于指定配置文件路径。
+# sql-x 自身只读取 SQL_X_CONFIG（用于指定配置文件路径）；Oracle 官方驱动
+# 运行时可能读取其自身的 ORACLE_GO_* 等环境变量。
 
 default_connection: local
 
@@ -68,6 +69,7 @@ connections:
     password: change-me
     # Oracle 在此填写服务名。
     database: FREEPDB1
+    # Oracle TCPS 始终校验证书链；verify-full 使用 ca_file 作为临时 ewallet.pem，省略时使用系统根证书。
     tls:
       mode: verify-full
       ca_file: /etc/ssl/certs/oracle-ca.pem
