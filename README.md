@@ -29,7 +29,7 @@
 
 ## 构建
 
-需要 Go 1.26 或更高版本：
+需要 Go 1.26.9 或更高版本：
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o sql-x ./cmd/sql-x
@@ -182,6 +182,8 @@ YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误
 
 命令行可用 `--tls-mode`、`--tls-ca` 覆盖配置；将 `--tls-ca` 设为空字符串可以清除从配置继承的 CA 文件。
 
+Oracle 使用官方驱动，TCPS 连接始终校验证书链：`require` 只关闭服务器主机名/DN 匹配，证书仍须由系统根证书信任；`verify-full` 同时校验证书链与服务器主机名，配置 `tls.ca_file` 时会作为临时 `ewallet.pem` 交给官方驱动加载。
+
 ## SQL 输入与只读限制
 
 - 输入必须是合法 UTF-8，开头的 UTF-8 BOM 会被忽略。
@@ -211,11 +213,11 @@ YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误
 
 ## 实现说明与限制
 
-- PostgreSQL 使用 `pgconn` 简单查询协议，直接保留服务端文本；`bytea` 解码为二进制。
-- MySQL 与 MariaDB 使用文本协议，二进制列按列类型识别；MariaDB 的 `RETURNING` 结果会作为行集输出。
-- SQLite 使用纯 Go 的 `modernc.org/sqlite`；SQL Server 使用 `microsoft/go-mssqldb`；Oracle 使用纯 Go 的 `go-ora`。
+- PostgreSQL 使用 `database/sql` 与 `pgx/v5/stdlib` 驱动（简单查询协议）；`bytea` 解码为二进制，`boolean` 输出为 `true`/`false`，`timestamptz` 统一格式化为 UTC。
+- MySQL 与 MariaDB 使用 `go-sql-driver/mysql` 文本协议，二进制列按列类型识别；MariaDB 的 `RETURNING` 结果会作为行集输出。
+- SQLite 使用纯 Go 的 `modernc.org/sqlite`；SQL Server 使用微软官方驱动 `microsoft/go-mssqldb`；Oracle 使用 Oracle 官方纯 Go 驱动 `github.com/oracle/go-oracledb/v26`。
 - SQL Server 的常见 DML 走 `Exec` 路径以获取受影响行数；DML 中的 `OUTPUT` 结果不会输出，只报告受影响行数。
-- Oracle 的 DML 自动提交。受“一次只执行一条语句”约束，Oracle 匿名 PL/SQL 块以及 SQL Server 多语句批处理不受支持。
+- Oracle 的 DML 自动提交。受“一次只执行一条语句”约束，Oracle 匿名 PL/SQL 块以及 SQL Server 多语句批处理不受支持。Oracle 官方驱动未支持的类型（如 `XMLTYPE`、`ROWID`、`BFILE` 等）不在支持范围内。
 - 查询结果会先在内存中完整组装，再按格式输出；超大结果集应通过 SQL 自行限制行数。
 
 ## 开发与测试
@@ -243,4 +245,4 @@ go test ./...
 ./scripts/type-coverage-test.sh sqlite postgres
 ```
 
-测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据，覆盖数值、布尔、字符串、二进制、日期时间、JSON、UUID 等常见字段类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestIntegrationTypeCoverage`，每个数据库测试完成后立即释放容器；SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。
+测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据，覆盖数值、布尔、字符串、二进制、日期时间、JSON、UUID 等常见字段类型；Oracle 测试数据不包含官方驱动未支持的 `XMLTYPE` 等类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestTypeCoverage`，每个数据库测试完成后立即释放容器；SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。
