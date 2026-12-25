@@ -1,0 +1,111 @@
+-- PostgreSQL 类型覆盖测试数据。
+-- 每一行代表一类场景：1=常规值，2=全 NULL，3=空值/边界值。
+
+DROP TABLE IF EXISTS sqlx_type_matrix;
+DROP TYPE IF EXISTS sqlx_mood;
+
+CREATE TYPE sqlx_mood AS ENUM ('happy', 'sad');
+
+CREATE TABLE sqlx_type_matrix (
+  id INTEGER PRIMARY KEY,
+  c_smallint SMALLINT,
+  c_int INTEGER,
+  c_bigint BIGINT,
+  c_numeric NUMERIC(30, 10),
+  c_real REAL,
+  c_double DOUBLE PRECISION,
+  c_bool BOOLEAN,
+  c_char CHAR(5),
+  c_varchar VARCHAR(100),
+  c_text TEXT,
+  c_bytea BYTEA,
+  c_date DATE,
+  c_time TIME(6),
+  c_timetz TIME(6) WITH TIME ZONE,
+  c_timestamp TIMESTAMP(6),
+  c_timestamptz TIMESTAMPTZ(6),
+  c_interval INTERVAL,
+  c_uuid UUID,
+  c_json JSON,
+  c_jsonb JSONB,
+  c_inet INET,
+  c_cidr CIDR,
+  c_macaddr MACADDR,
+  c_bit BIT(8),
+  c_varbit VARBIT(8),
+  c_money MONEY,
+  c_int_array INTEGER[],
+  c_text_array TEXT[],
+  c_enum sqlx_mood,
+  c_xml XML
+);
+
+INSERT INTO sqlx_type_matrix VALUES (
+  1,
+  -32768,
+  2147483647,
+  9223372036854775807,
+  12345678901234567890.1234567890,
+  3.1415925,
+  3.141592653589793,
+  TRUE,
+  'ab',
+  '张三 😀 O''Reilly',
+  E'line1\nline2\ttab|pipe\\slash',
+  '\x00ff10deadbeef',
+  DATE '2025-01-02',
+  TIME '03:04:05.123456',
+  TIMETZ '03:04:05.123456+08',
+  TIMESTAMP '2025-01-02 03:04:05.123456',
+  TIMESTAMPTZ '2025-01-02 03:04:05.123456+08',
+  INTERVAL '1 year 2 mons 3 days 04:05:06',
+  '123e4567-e89b-12d3-a456-426614174000',
+  '{"a":1,"name":"张三"}',
+  '{"b":[1,2,3],"ok":true}',
+  '192.168.1.10',
+  '192.168.1.0/24',
+  '08:00:2b:01:02:03',
+  B'10101010',
+  B'101',
+  1234.56,
+  '{1,2,3}',
+  '{"hello","世界"}',
+  'happy',
+  '<root>值</root>'
+);
+
+INSERT INTO sqlx_type_matrix (id) VALUES (2);
+
+INSERT INTO sqlx_type_matrix VALUES (
+  3,
+  0,
+  -1,
+  -9223372036854775808,
+  -0.0000000001,
+  -0.5,
+  1e100,
+  FALSE,
+  '',
+  '',
+  '',
+  '\x',
+  DATE '1970-01-01',
+  TIME '00:00:00',
+  TIMETZ '00:00:00+00',
+  TIMESTAMP '1970-01-01 00:00:00',
+  TIMESTAMPTZ '1970-01-01 00:00:00+00',
+  INTERVAL '0',
+  '00000000-0000-0000-0000-000000000000',
+  'null',
+  '{}',
+  '0.0.0.0',
+  '0.0.0.0/0',
+  '00:00:00:00:00:00',
+  B'00000000',
+  B'',
+  0,
+  '{}',
+  '{}',
+  'sad',
+  '<empty/>'
+);
