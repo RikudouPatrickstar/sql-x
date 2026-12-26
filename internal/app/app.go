@@ -4,9 +4,14 @@ package app
 import (
 	"bufio"
 	"context"
+	cryptorand "crypto/rand"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"runtime"
 
 	"sql-x/internal/cli"
 	"sql-x/internal/config"
@@ -24,10 +29,10 @@ const (
 
 // Run 是命令行入口的实际执行函数。version 由构建时的 -ldflags 注入。
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, version string) int {
-	return run(ctx, args, stdin, stdout, stderr, version, nil, config.DefaultCandidates())
+	return run(ctx, args, stdin, stdout, stderr, version, nil, config.DefaultCandidates(), stdoutIsTerminal(stdout))
 }
 
-// run 允许测试注入环境变量读取函数和自动配置候选路径。
+// run 允许测试注入环境变量读取函数、自动配置候选路径和标准输出终端标记。
 func run(
 	ctx context.Context,
 	args []string,
@@ -36,6 +41,7 @@ func run(
 	version string,
 	getenv func(string) string,
 	autoCandidates []string,
+	stdoutTTY bool,
 ) int {
 	opts, err := cli.Parse(args)
 	if err != nil {
@@ -65,14 +71,26 @@ func run(
 		fmt.Fprint(stderr, "错误：交互模式不支持 --output，查询结果会直接输出到屏幕\n使用 sql-x --help 查看用法。\n")
 		return ExitUsage
 	}
+	if interactive && opts.MaxRowsSet {
+		fmt.Fprint(stderr, "错误：交互模式不支持 --max-rows\n使用 sql-x --help 查看用法。\n")
+		return ExitUsage
+	}
 
-	plan, err := output.NewPlan(opts.Format, opts.FormatSet, opts.Output, opts.OutputSet, opts.NoHeader)
+	defaultFormat := output.FormatCSV
+	if interactive || stdoutTTY {
+		defaultFormat = output.FormatTable
+	}
+	plan, err := output.NewPlanWithDefault(opts.Format, opts.FormatSet, opts.Output, opts.OutputSet, opts.NoHeader, defaultFormat)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n使用 sql-x --help 查看用法。\n", err)
 		return ExitUsage
 	}
 	if interactive && plan.Format != output.FormatTable {
 		fmt.Fprint(stderr, "错误：交互模式只支持 table 输出格式，其他格式请使用非交互模式\n使用 sql-x --help 查看用法。\n")
+		return ExitUsage
+	}
+	if !interactive && plan.Format == output.FormatTable && !stdoutTTY {
+		fmt.Fprint(stderr, "错误：table 格式仅用于终端展示，当前标准输出不是终端，请使用 --format csv、tsv、json、jsonl 或 markdown\n使用 sql-x --help 查看用法。\n")
 		return ExitUsage
 	}
 	if interactive {
@@ -110,17 +128,213 @@ func run(
 	}
 	defer func() { _ = conn.Close() }()
 
-	result, err := conn.Execute(ctx, sqlText)
+	cursor, err := conn.Query(ctx, sqlText)
 	if err != nil {
 		// 数据库驱动返回的原始错误直接输出，不加 sql-x 的“错误：”前缀。
 		fmt.Fprintln(stderr, err)
 		return ExitFailure
 	}
-	if err := writeResult(result, plan, stdout, stderr); err != nil {
-		fmt.Fprintf(stderr, "错误：%v\n", err)
+	defer func() { _ = cursor.Close() }()
+
+	rows, truncated, dbErr, writeErr := runCursorOutput(cursor, plan, opts.MaxRows, opts.MaxRowsSet, stdout)
+	if dbErr != nil {
+		fmt.Fprintln(stderr, dbErr)
 		return ExitFailure
 	}
+	if writeErr != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", writeErr)
+		return ExitFailure
+	}
+	fmt.Fprintln(stderr, resultSummary(cursor, rows, truncated))
 	return ExitSuccess
+}
+
+// resultSummary 根据游标类型和已输出行数生成状态摘要。
+func resultSummary(cursor db.Cursor, rows int, truncated bool) string {
+	if cursor.HasRowSet() {
+		if truncated {
+			return fmt.Sprintf("返回前 %d 行（已达到 --max-rows 上限）", rows)
+		}
+		return fmt.Sprintf("返回 %d 行", rows)
+	}
+	result := &db.Result{}
+	if affected, ok := cursor.RowsAffected(); ok {
+		result.RowsAffected = affected
+		result.HasRowsAffected = true
+	}
+	return result.Summary()
+}
+
+// runCursorOutput 读取游标并写出结果。table 格式先收集完整结果再渲染，其余
+// 格式逐行流式写出。文件输出使用同目录临时文件，全部成功后再替换目标文件。
+// 返回值分别区分数据库读取错误和输出写入错误。
+func runCursorOutput(cursor db.Cursor, plan output.Plan, maxRows int, maxRowsSet bool, stdout io.Writer) (rows int, truncated bool, dbErr, writeErr error) {
+	if !cursor.HasRowSet() {
+		return 0, false, nil, nil
+	}
+
+	if !plan.WriteToFile {
+		buffered := bufio.NewWriter(stdout)
+		if plan.Format == output.FormatTable {
+			result, trunc, err := collectTableResult(cursor, maxRows, maxRowsSet)
+			if err != nil {
+				return 0, false, err, nil
+			}
+			rows, truncated = len(result.Rows), trunc
+			if err := output.WriteResult(buffered, result, plan); err != nil {
+				return rows, truncated, nil, fmt.Errorf("写入标准输出失败：%w", err)
+			}
+		} else {
+			rows, truncated, dbErr, writeErr = streamCursorTo(cursor, plan, maxRows, maxRowsSet, buffered)
+			if dbErr != nil {
+				_ = buffered.Flush()
+				return rows, truncated, dbErr, nil
+			}
+			if writeErr != nil {
+				return rows, truncated, nil, fmt.Errorf("写入标准输出失败：%w", writeErr)
+			}
+		}
+		if err := buffered.Flush(); err != nil {
+			return rows, truncated, nil, fmt.Errorf("刷新标准输出失败：%w", err)
+		}
+		return rows, truncated, nil, nil
+	}
+
+	file, tempPath, err := createTempOutputFile(plan.OutputPath)
+	if err != nil {
+		return 0, false, nil, fmt.Errorf("创建输出文件 %s 失败：%w", plan.OutputPath, err)
+	}
+	removeTemp := func() {
+		_ = file.Close()
+		_ = os.Remove(tempPath)
+	}
+	buffered := bufio.NewWriter(file)
+	switch {
+	case plan.Format == output.FormatTable:
+		result, trunc, err := collectTableResult(cursor, maxRows, maxRowsSet)
+		if err != nil {
+			removeTemp()
+			return 0, false, err, nil
+		}
+		rows, truncated = len(result.Rows), trunc
+		if err := output.WriteResult(buffered, result, plan); err != nil {
+			removeTemp()
+			return rows, truncated, nil, fmt.Errorf("写入输出文件 %s 失败：%w", plan.OutputPath, err)
+		}
+	default:
+		rows, truncated, dbErr, writeErr = streamCursorTo(cursor, plan, maxRows, maxRowsSet, buffered)
+		if dbErr != nil {
+			removeTemp()
+			return rows, truncated, dbErr, nil
+		}
+		if writeErr != nil {
+			removeTemp()
+			return rows, truncated, nil, fmt.Errorf("写入输出文件 %s 失败：%w", plan.OutputPath, writeErr)
+		}
+	}
+	if err := buffered.Flush(); err != nil {
+		removeTemp()
+		return rows, truncated, nil, fmt.Errorf("写入输出文件 %s 失败：%w", plan.OutputPath, err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(tempPath)
+		return rows, truncated, nil, fmt.Errorf("关闭输出文件 %s 失败：%w", plan.OutputPath, err)
+	}
+	if err := renameOutputFile(tempPath, plan.OutputPath); err != nil {
+		_ = os.Remove(tempPath)
+		return rows, truncated, nil, fmt.Errorf("替换输出文件 %s 失败：%w", plan.OutputPath, err)
+	}
+	return rows, truncated, nil, nil
+}
+
+// createTempOutputFile 在目标文件同目录创建临时文件，沿用目标文件已有权限，
+// 目标不存在时按默认 umask 创建。临时文件名包含随机后缀，避免与现有文件冲突。
+func createTempOutputFile(outputPath string) (*os.File, string, error) {
+	dir := filepath.Dir(outputPath)
+	base := filepath.Base(outputPath)
+	var random [8]byte
+	for attempt := 0; attempt < 100; attempt++ {
+		if _, err := cryptorand.Read(random[:]); err != nil {
+			return nil, "", err
+		}
+		tempPath := filepath.Join(dir, fmt.Sprintf(".%s.tmp-%x", base, random[:]))
+		file, err := os.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+		if err == nil {
+			if info, statErr := os.Stat(outputPath); statErr == nil && info.Mode().IsRegular() {
+				_ = file.Chmod(info.Mode().Perm())
+			}
+			return file, tempPath, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, "", err
+		}
+	}
+	return nil, "", errors.New("无法生成唯一的临时文件名")
+}
+
+// renameOutputFile 在 Windows 上目标文件已存在时先移除目标再重命名，保证覆盖
+// 输出能够成功。其他平台直接使用原子重命名。
+func renameOutputFile(tempPath, outputPath string) error {
+	err := os.Rename(tempPath, outputPath)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	if removeErr := os.Remove(outputPath); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+		return err
+	}
+	return os.Rename(tempPath, outputPath)
+}
+
+// collectTableResult 读取全部行供 table 渲染，并在达到 --max-rows 上限时
+// 再读取一行判断结果是否被截断。
+func collectTableResult(cursor db.Cursor, maxRows int, maxRowsSet bool) (*db.Result, bool, error) {
+	result := &db.Result{Columns: append([]string(nil), cursor.Columns()...)}
+	for {
+		row, ok, err := cursor.Next()
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			return result, false, nil
+		}
+		if maxRowsSet && len(result.Rows) >= maxRows {
+			return result, true, nil
+		}
+		result.Rows = append(result.Rows, row)
+	}
+}
+
+// streamCursorTo 使用流式写入器逐行输出结果。返回值区分数据库读取错误和
+// 输出写入错误，并报告是否因达到 --max-rows 上限而提前停止。
+func streamCursorTo(cursor db.Cursor, plan output.Plan, maxRows int, maxRowsSet bool, w io.Writer) (rows int, truncated bool, dbErr, writeErr error) {
+	writer, err := output.NewStreamWriter(w, plan)
+	if err != nil {
+		return 0, false, nil, err
+	}
+	if err := writer.Begin(cursor.Columns()); err != nil {
+		return 0, false, nil, err
+	}
+	for {
+		row, ok, err := cursor.Next()
+		if err != nil {
+			return rows, false, err, nil
+		}
+		if !ok {
+			break
+		}
+		if maxRowsSet && rows >= maxRows {
+			truncated = true
+			break
+		}
+		if err := writer.WriteRow(row); err != nil {
+			return rows, truncated, nil, err
+		}
+		rows++
+	}
+	if err := writer.End(); err != nil {
+		return rows, truncated, nil, err
+	}
+	return rows, truncated, nil, nil
 }
 
 // resolveSettings 解析命令行选项、配置文件和默认值，不建立数据库连接。

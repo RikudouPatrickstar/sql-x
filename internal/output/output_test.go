@@ -426,3 +426,99 @@ func TestWriteErrorsAreReturned(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamWriterMatchesWriteResult(t *testing.T) {
+	t.Parallel()
+
+	results := []struct {
+		name   string
+		result *db.Result
+	}{
+		{"普通结果", sampleResult()},
+		{"重复列名", &db.Result{
+			Columns: []string{"id", "id", "id_2"},
+			Rows:    [][]db.Value{{db.TextValue("1"), db.TextValue("2"), db.NullValue()}},
+		}},
+		{"零行结果集", &db.Result{Columns: []string{"id", "name"}}},
+	}
+	for _, tt := range results {
+		for _, format := range []Format{FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown} {
+			t.Run(tt.name+"_"+string(format), func(t *testing.T) {
+				t.Parallel()
+				for _, includeHeader := range []bool{true, false} {
+					if !includeHeader && format != FormatCSV && format != FormatTSV {
+						continue
+					}
+					plan := Plan{Format: format, IncludeHeader: includeHeader}
+					var want bytes.Buffer
+					if err := WriteResult(&want, tt.result, plan); err != nil {
+						t.Fatalf("WriteResult() 返回错误：%v", err)
+					}
+					var got bytes.Buffer
+					writer, err := NewStreamWriter(&got, plan)
+					if err != nil {
+						t.Fatalf("NewStreamWriter() 返回错误：%v", err)
+					}
+					stream := func() error {
+						if !tt.result.HasRowSet() {
+							return nil
+						}
+						if err := writer.Begin(tt.result.Columns); err != nil {
+							return err
+						}
+						for _, row := range tt.result.Rows {
+							if err := writer.WriteRow(row); err != nil {
+								return err
+							}
+						}
+						return writer.End()
+					}
+					if err := stream(); err != nil {
+						t.Fatalf("流式写入失败：%v", err)
+					}
+					if got.String() != want.String() {
+						t.Fatalf("流式输出与 WriteResult 不一致：\ngot=%q\nwant=%q", got.String(), want.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestStreamWriterFormats(t *testing.T) {
+	t.Parallel()
+
+	if SupportsStreaming(FormatTable) {
+		t.Fatal("table 不应支持流式输出")
+	}
+	for _, format := range []Format{FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown} {
+		if !SupportsStreaming(format) {
+			t.Errorf("%s 应支持流式输出", format)
+		}
+	}
+	if _, err := NewStreamWriter(&bytes.Buffer{}, Plan{Format: FormatTable}); err == nil || !strings.Contains(err.Error(), "table") {
+		t.Fatalf("table 应拒绝流式写入，实际：%v", err)
+	}
+	if _, err := NewStreamWriter(&bytes.Buffer{}, Plan{Format: Format("yaml")}); err == nil {
+		t.Fatal("未知格式应返回错误")
+	}
+}
+
+func TestNewPlanWithDefault(t *testing.T) {
+	t.Parallel()
+
+	plan, err := NewPlanWithDefault("", false, "", false, false, FormatCSV)
+	if err != nil || plan.Format != FormatCSV {
+		t.Fatalf("非终端默认应为 CSV：plan=%+v err=%v", plan, err)
+	}
+	plan, err = NewPlanWithDefault("", false, "", false, false, FormatTable)
+	if err != nil || plan.Format != FormatTable {
+		t.Fatalf("终端默认应为 table：plan=%+v err=%v", plan, err)
+	}
+	if _, err := NewPlanWithDefault("table", true, "out.txt", true, false, FormatTable); err == nil || !strings.Contains(err.Error(), "--output") {
+		t.Fatalf("table 与 --output 组合应报错，实际：%v", err)
+	}
+	if _, err := NewPlanWithDefault("table", true, "-", true, false, FormatTable); err == nil || !strings.Contains(err.Error(), "--output") {
+		t.Fatalf("table 与 --output - 组合应报错，实际：%v", err)
+	}
+}

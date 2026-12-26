@@ -52,12 +52,14 @@ type Options struct {
 	ConnectTimeout time.Duration
 	TimeoutSet     bool
 
-	Format    string
-	FormatSet bool
-	Output    string
-	OutputSet bool
-	NoHeader  bool
-	NoPager   bool
+	Format     string
+	FormatSet  bool
+	Output     string
+	OutputSet  bool
+	NoHeader   bool
+	NoPager    bool
+	MaxRows    int
+	MaxRowsSet bool
 
 	Help    bool
 	Version bool
@@ -65,7 +67,7 @@ type Options struct {
 
 // HelpText 返回完整的命令行帮助文本。
 func HelpText() string {
-	return `sql-x 对数据库执行 SQL 或进入交互式会话，并把结果导出为表格、CSV、TSV、JSON、JSONL 或 Markdown。
+	return `sql-x 对数据库执行 SQL 或进入交互式会话。终端显示表格，导出支持 CSV、TSV、JSON、JSONL 和 Markdown。
 
 用法：
   sql-x [选项] <SQL_FILE>
@@ -84,7 +86,7 @@ func HelpText() string {
   等命令可查看库表或切换连接。只支持完整反斜杠命令，不提供缩写和点命令。
   输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询或元命令执行期间 Ctrl+C 取消当前操作。
   查询结果固定按 table 格式输出到标准输出，交互模式不支持其他 --format 取值。
-  交互模式不支持 --output。
+  交互模式不支持 --output 和 --max-rows。
   终端下结果使用内置全屏查看器分页显示：表头固定，↑/↓、PgUp/PgDn、Home/End、
   G 读完全部、←/→ 按列滚动，q/Esc 退出。退出后不保留全屏画面。
   已读完且能在当前终端内完整显示的小结果直接按表格输出，不进入全屏查看器。
@@ -110,9 +112,11 @@ func HelpText() string {
       --connect-timeout <DURATION> 连接超时，如 10s、1m（默认 10s，范围 1s 到 1h）
 
 输出选项：
-  -f, --format <FORMAT>            table、csv、tsv、json、jsonl、markdown（默认 table，指定 --output 时默认 csv，交互模式仅支持 table）
+  -f, --format <FORMAT>            csv、tsv、json、jsonl、markdown，交互模式和终端默认 table
+                                   （非终端默认 csv，指定 --output 时默认 csv）
   -o, --output <FILE>              输出文件，使用 - 写入标准输出（交互模式不支持）
       --no-header                  省略 CSV 或 TSV 的表头行
+      --max-rows <N>               最多输出 N 行（非交互模式，N 必须为正整数）
       --no-pager                   禁用交互模式的内置全屏分页查看器
 
 其他：
@@ -168,6 +172,7 @@ func Parse(args []string) (*Options, error) {
 	fs.StringVarP(&opts.Format, "format", "f", "", "输出格式")
 	fs.StringVarP(&opts.Output, "output", "o", "", "输出文件")
 	fs.BoolVar(&opts.NoHeader, "no-header", false, "省略表头")
+	fs.IntVar(&opts.MaxRows, "max-rows", 0, "最多输出 N 行")
 	fs.BoolVar(&opts.NoPager, "no-pager", false, "禁用交互模式的内置全屏分页查看器")
 
 	fs.BoolVarP(&opts.Help, "help", "h", false, "显示帮助")
@@ -194,6 +199,13 @@ func Parse(args []string) (*Options, error) {
 	opts.TLSCAFileSet = fs.Changed("tls-ca")
 	opts.FormatSet = fs.Changed("format")
 	opts.OutputSet = fs.Changed("output")
+
+	if fs.Changed("max-rows") {
+		if opts.MaxRows <= 0 {
+			return nil, fmt.Errorf("--max-rows 的值无效：必须为正整数")
+		}
+		opts.MaxRowsSet = true
+	}
 
 	if fs.Changed("connect-timeout") {
 		timeout, err := time.ParseDuration(timeoutRaw)

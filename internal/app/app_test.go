@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"sql-x/internal/config"
+	"sql-x/internal/db"
+	"sql-x/internal/output"
 )
 
 type cliResult struct {
@@ -20,9 +23,14 @@ type cliResult struct {
 
 func runTest(t *testing.T, args []string, stdin string, env map[string]string, candidates []string) cliResult {
 	t.Helper()
+	return runTestWithTTY(t, true, args, stdin, env, candidates)
+}
+
+func runTestWithTTY(t *testing.T, stdoutTTY bool, args []string, stdin string, env map[string]string, candidates []string) cliResult {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	getter := func(key string) string { return env[key] }
-	code := run(context.Background(), args, strings.NewReader(stdin), &stdout, &stderr, "1.2.3", getter, candidates)
+	code := run(context.Background(), args, strings.NewReader(stdin), &stdout, &stderr, "1.2.3", getter, candidates, stdoutTTY)
 	return cliResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
@@ -459,7 +467,7 @@ func TestWriteOutputToFailingWriter(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	code := run(context.Background(), []string{"-e", "SELECT 1", "--driver", "sqlite", "--path", dbPath}, strings.NewReader(""), errWriter{}, &stderr, "test", nil, nil)
+	code := run(context.Background(), []string{"-e", "SELECT 1", "--driver", "sqlite", "--path", dbPath, "--format", "csv"}, strings.NewReader(""), errWriter{}, &stderr, "test", nil, nil, false)
 	if code != ExitFailure || !strings.Contains(stderr.String(), "标准输出失败") || strings.Contains(stderr.String(), "返回 1 行") {
 		t.Fatalf("标准输出写入失败的处理不符合预期：code=%d stderr=%q", code, stderr.String())
 	}
@@ -476,3 +484,176 @@ var errBrokenPipe = &writeError{message: "模拟写入失败"}
 type writeError struct{ message string }
 
 func (e *writeError) Error() string { return e.message }
+
+func TestNonInteractiveDefaultFormatByTerminal(t *testing.T) {
+	t.Parallel()
+
+	base := []string{"-e", "SELECT 1 AS n", "--driver", "sqlite", "--path", ":memory:"}
+
+	tty := runTestWithTTY(t, true, base, "", nil, nil)
+	if tty.code != ExitSuccess || !strings.Contains(tty.stdout, "| 1 |") || tty.stderr != "返回 1 行\n" {
+		t.Fatalf("终端默认应输出 table：%+v", tty)
+	}
+
+	pipe := runTestWithTTY(t, false, base, "", nil, nil)
+	if pipe.code != ExitSuccess || pipe.stdout != "n\n1\n" || pipe.stderr != "返回 1 行\n" {
+		t.Fatalf("非终端默认应输出 CSV：%+v", pipe)
+	}
+
+	noHeader := runTestWithTTY(t, false, append(append([]string{}, base...), "--no-header"), "", nil, nil)
+	if noHeader.code != ExitSuccess || noHeader.stdout != "1\n" {
+		t.Fatalf("非终端 CSV 应支持 --no-header：%+v", noHeader)
+	}
+
+	explicitTable := runTestWithTTY(t, false, append(append([]string{}, base...), "--format", "table"), "", nil, nil)
+	if explicitTable.code != ExitUsage || !strings.Contains(explicitTable.stderr, "table 格式仅用于终端展示") {
+		t.Fatalf("非终端显式 table 应报用法错误：%+v", explicitTable)
+	}
+
+	tableOutput := runTestWithTTY(t, true, append(append([]string{}, base...), "--format", "table", "--output", "out.txt"), "", nil, nil)
+	if tableOutput.code != ExitUsage || !strings.Contains(tableOutput.stderr, "--output") {
+		t.Fatalf("table 与 --output 组合应报用法错误：%+v", tableOutput)
+	}
+}
+
+func TestMaxRowsStreamingAndTable(t *testing.T) {
+	t.Parallel()
+
+	sql := "WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nums WHERE n < 5) SELECT n FROM nums"
+	base := []string{"-e", sql, "--driver", "sqlite", "--path", ":memory:"}
+	with := func(extra ...string) []string {
+		return append(append([]string{}, base...), extra...)
+	}
+
+	truncated := runTestWithTTY(t, false, with("--format", "csv", "--max-rows", "3"), "", nil, nil)
+	if truncated.code != ExitSuccess || truncated.stdout != "n\n1\n2\n3\n" || truncated.stderr != "返回前 3 行（已达到 --max-rows 上限）\n" {
+		t.Fatalf("CSV 截断输出不符合预期：%+v", truncated)
+	}
+
+	exact := runTestWithTTY(t, false, with("--format", "csv", "--max-rows", "5"), "", nil, nil)
+	if exact.code != ExitSuccess || !strings.HasSuffix(exact.stdout, "5\n") || exact.stderr != "返回 5 行\n" {
+		t.Fatalf("CSV 恰好达到上限不应标记截断：%+v", exact)
+	}
+
+	jsonRows := runTestWithTTY(t, false, with("--format", "json", "--max-rows", "2"), "", nil, nil)
+	if jsonRows.code != ExitSuccess || jsonRows.stdout != `[{"n":"1"},{"n":"2"}]`+"\n" || !strings.Contains(jsonRows.stderr, "返回前 2 行") {
+		t.Fatalf("JSON 流式截断输出不符合预期：%+v", jsonRows)
+	}
+
+	tableRows := runTestWithTTY(t, true, with("--max-rows", "2"), "", nil, nil)
+	if tableRows.code != ExitSuccess || !strings.Contains(tableRows.stdout, "| 1 |") || strings.Contains(tableRows.stdout, "| 3 |") || tableRows.stderr != "返回前 2 行（已达到 --max-rows 上限）\n" {
+		t.Fatalf("table 截断输出不符合预期：%+v", tableRows)
+	}
+
+	interactive := runTest(t, []string{"-i", "--max-rows", "2", "--driver", "sqlite", "--path", ":memory:"}, "", nil, nil)
+	if interactive.code != ExitUsage || !strings.Contains(interactive.stderr, "交互模式不支持 --max-rows") {
+		t.Fatalf("交互模式应拒绝 --max-rows：%+v", interactive)
+	}
+}
+
+func TestOutputStreamingToFileReplacesAtomically(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "result.jsonl")
+	if err := os.WriteFile(outPath, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runTestWithTTY(t, false, []string{
+		"-e", "SELECT 1 AS n UNION ALL SELECT 2",
+		"--driver", "sqlite", "--path", ":memory:",
+		"--format", "jsonl", "--output", outPath,
+	}, "", nil, nil)
+	if got.code != ExitSuccess || got.stdout != "" || got.stderr != "返回 2 行\n" {
+		t.Fatalf("写入输出文件失败：%+v", got)
+	}
+	content, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "{\"n\":\"1\"}\n{\"n\":\"2\"}\n" {
+		t.Fatalf("输出文件内容不符合预期：%q", content)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "result.jsonl" {
+		t.Fatalf("不应残留临时文件：%v", entries)
+	}
+}
+
+type fakeCursor struct {
+	columns     []string
+	rows        [][]db.Value
+	affected    int64
+	hasAffected bool
+	index       int
+	errAt       int
+	err         error
+}
+
+func (c *fakeCursor) Columns() []string           { return c.columns }
+func (c *fakeCursor) HasRowSet() bool             { return len(c.columns) > 0 }
+func (c *fakeCursor) RowsAffected() (int64, bool) { return c.affected, c.hasAffected }
+func (c *fakeCursor) Close() error                { return nil }
+func (c *fakeCursor) Next() ([]db.Value, bool, error) {
+	if c.err != nil && c.index == c.errAt {
+		return nil, false, c.err
+	}
+	if c.index >= len(c.rows) {
+		return nil, false, nil
+	}
+	row := c.rows[c.index]
+	c.index++
+	return row, true, nil
+}
+
+func TestRunCursorOutputHandlesStreamErrorsAndMaxRows(t *testing.T) {
+	t.Parallel()
+
+	rows := [][]db.Value{
+		{db.TextValue("1")},
+		{db.TextValue("2")},
+	}
+	cursor := &fakeCursor{columns: []string{"n"}, rows: rows, errAt: 1, err: errors.New("读取失败")}
+	var stdout bytes.Buffer
+	rowsWritten, truncated, dbErr, writeErr := runCursorOutput(cursor, output.Plan{Format: output.FormatCSV, IncludeHeader: true}, 0, false, &stdout)
+	if dbErr == nil || writeErr != nil || rowsWritten != 1 || truncated || stdout.String() != "n\n1\n" {
+		t.Fatalf("流式读取错误处理不符合预期：rows=%d truncated=%v dbErr=%v writeErr=%v stdout=%q", rowsWritten, truncated, dbErr, writeErr, stdout.String())
+	}
+
+	// 文件输出中途失败时保留原文件并清理临时文件。
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "out.csv")
+	if err := os.WriteFile(outPath, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cursor = &fakeCursor{columns: []string{"n"}, rows: rows, errAt: 1, err: errors.New("读取失败")}
+	_, _, dbErr, writeErr = runCursorOutput(cursor, output.Plan{Format: output.FormatCSV, IncludeHeader: true, OutputPath: outPath, WriteToFile: true}, 0, false, &bytes.Buffer{})
+	if dbErr == nil || writeErr != nil {
+		t.Fatalf("文件流式读取错误分类不符合预期：dbErr=%v writeErr=%v", dbErr, writeErr)
+	}
+	content, err := os.ReadFile(outPath)
+	if err != nil || string(content) != "old" {
+		t.Fatalf("失败时不应破坏原输出文件：content=%q err=%v", content, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("失败后应清理临时文件：entries=%v err=%v", entries, err)
+	}
+
+	// 恰好等于上限与超过上限的截断标记不同。
+	cursor = &fakeCursor{columns: []string{"n"}, rows: rows}
+	stdout.Reset()
+	rowsWritten, truncated, dbErr, writeErr = runCursorOutput(cursor, output.Plan{Format: output.FormatCSV, IncludeHeader: true}, 2, true, &stdout)
+	if dbErr != nil || writeErr != nil || rowsWritten != 2 || truncated || stdout.String() != "n\n1\n2\n" {
+		t.Fatalf("恰好达到上限不应截断：rows=%d truncated=%v dbErr=%v writeErr=%v stdout=%q", rowsWritten, truncated, dbErr, writeErr, stdout.String())
+	}
+	cursor = &fakeCursor{columns: []string{"n"}, rows: rows}
+	stdout.Reset()
+	rowsWritten, truncated, dbErr, writeErr = runCursorOutput(cursor, output.Plan{Format: output.FormatCSV, IncludeHeader: true}, 1, true, &stdout)
+	if dbErr != nil || writeErr != nil || rowsWritten != 1 || !truncated || stdout.String() != "n\n1\n" {
+		t.Fatalf("超过上限应标记截断：rows=%d truncated=%v dbErr=%v writeErr=%v stdout=%q", rowsWritten, truncated, dbErr, writeErr, stdout.String())
+	}
+}

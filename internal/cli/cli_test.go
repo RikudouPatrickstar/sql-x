@@ -18,7 +18,7 @@ func TestParseDefaultsAndSQLSource(t *testing.T) {
 	if !opts.HasSQLFile || opts.SQLFile != "query.sql" || opts.ExecuteSet {
 		t.Fatalf("SQL 文件参数解析不符合预期：%+v", opts)
 	}
-	if opts.AllowWrite || opts.Interactive || opts.NoConfig || opts.ConfigPathSet || opts.ConnectionSet || opts.DriverSet || opts.FormatSet || opts.OutputSet || opts.NoHeader {
+	if opts.AllowWrite || opts.Interactive || opts.NoConfig || opts.ConfigPathSet || opts.ConnectionSet || opts.DriverSet || opts.FormatSet || opts.OutputSet || opts.NoHeader || opts.MaxRowsSet {
 		t.Fatalf("默认选项不应被标记为已设置：%+v", opts)
 	}
 	opts, err = Parse([]string{"--no-config", "-e", "SELECT 1"})
@@ -78,6 +78,11 @@ func TestParseDefaultsAndSQLSource(t *testing.T) {
 	opts, err = Parse([]string{"-i", "--connection", "prod", "--format", "csv"})
 	if err != nil || !opts.Interactive || !opts.ConnectionSet || !opts.FormatSet {
 		t.Fatalf("交互模式组合选项解析不符合预期：opts=%+v err=%v", opts, err)
+	}
+
+	opts, err = Parse([]string{"-e", "SELECT 1", "--max-rows", "10"})
+	if err != nil || !opts.MaxRowsSet || opts.MaxRows != 10 {
+		t.Fatalf("--max-rows 解析不符合预期：opts=%+v err=%v", opts, err)
 	}
 }
 
@@ -203,6 +208,9 @@ func TestParseErrors(t *testing.T) {
 		{"空超时", []string{"-e", "SELECT 1", "--connect-timeout="}, "--connect-timeout"},
 		{"no-config 与 config 冲突", []string{"-e", "SELECT 1", "--no-config", "--config", "x.yaml"}, "--no-config"},
 		{"no-config 与 connection 冲突", []string{"-e", "SELECT 1", "--no-config", "--connection", "dev"}, "--no-config"},
+		{"max-rows 为 0", []string{"-e", "SELECT 1", "--max-rows", "0"}, "--max-rows"},
+		{"max-rows 为负数", []string{"-e", "SELECT 1", "--max-rows", "-1"}, "--max-rows"},
+		{"max-rows 不是整数", []string{"-e", "SELECT 1", "--max-rows", "abc"}, "invalid argument"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -235,7 +243,7 @@ func TestHelpAndVersion(t *testing.T) {
 	for _, flagName := range []string{
 		"--execute", "--interactive", "--allow-write", "--no-config", "--config", "--connection", "--driver", "--host", "--port",
 		"--user", "--password", "--database", "--path", "--tls-mode", "--tls-ca", "--connect-timeout",
-		"--format", "--output", "--no-header", "--help", "--version", "SQL_X_CONFIG",
+		"--format", "--output", "--no-header", "--max-rows", "--help", "--version", "SQL_X_CONFIG",
 	} {
 		if !strings.Contains(help, flagName) {
 			t.Errorf("帮助文本缺少 %s", flagName)

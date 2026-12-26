@@ -66,12 +66,19 @@ type Plan struct {
 	IncludeHeader bool
 }
 
-// NewPlan 根据命令行输出选项确定实际格式与目标位置：
-//
-//   - 未指定 --format 时：指定 --output（包括 -）默认 CSV，否则默认 table；
-//   - --output - 表示写入标准输出；
-//   - --no-header 只能与 CSV 或 TSV 一起使用。
+// NewPlan 根据命令行输出选项确定实际格式与目标位置，未指定格式时默认 table。
 func NewPlan(formatRaw string, formatSet bool, outputPath string, outputSet bool, noHeader bool) (Plan, error) {
+	return NewPlanWithDefault(formatRaw, formatSet, outputPath, outputSet, noHeader, FormatTable)
+}
+
+// NewPlanWithDefault 与 NewPlan 类似，但允许调用方指定未指定 --format 且未
+// 指定 --output 时的默认格式。规则如下：
+//
+//   - 未指定 --format 时：指定 --output（包括 -）默认 CSV，否则使用 defaultFormat；
+//   - --output - 表示写入标准输出；
+//   - table 只用于终端展示，不能与 --output 同时使用；
+//   - --no-header 只能与 CSV 或 TSV 一起使用。
+func NewPlanWithDefault(formatRaw string, formatSet bool, outputPath string, outputSet bool, noHeader bool, defaultFormat Format) (Plan, error) {
 	var (
 		format Format
 		err    error
@@ -84,9 +91,12 @@ func NewPlan(formatRaw string, formatSet bool, outputPath string, outputSet bool
 	} else if outputSet {
 		format = FormatCSV
 	} else {
-		format = FormatTable
+		format = defaultFormat
 	}
 
+	if format == FormatTable && outputSet {
+		return Plan{}, fmt.Errorf("table 格式仅用于终端展示，不能与 --output 同时使用")
+	}
 	if noHeader && format != FormatCSV && format != FormatTSV {
 		return Plan{}, fmt.Errorf("--no-header 只能与 CSV 或 TSV 输出一起使用")
 	}
