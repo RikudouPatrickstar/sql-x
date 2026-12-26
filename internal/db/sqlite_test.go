@@ -222,8 +222,11 @@ func TestSQLiteExecutionError(t *testing.T) {
 	conn := openMemorySQLite(t)
 
 	_, err := conn.Execute(context.Background(), `SELECT * FROM missing_table`)
-	if err == nil || !strings.Contains(err.Error(), "在 sqlite::memory: 上执行 SQL 失败") {
-		t.Fatalf("执行错误应包含连接上下文，实际：%v", err)
+	if err == nil || !strings.Contains(err.Error(), "no such table: missing_table") {
+		t.Fatalf("执行错误应保留数据库驱动原文，实际：%v", err)
+	}
+	if strings.Contains(err.Error(), "执行 SQL 失败") || strings.Contains(err.Error(), "sqlite::memory:") {
+		t.Fatalf("执行错误不应包含额外包装前缀，实际：%v", err)
 	}
 
 	// 测试用连接由 Open 包装，Close 应可正常调用且不返回错误。

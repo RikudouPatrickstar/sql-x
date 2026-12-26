@@ -123,7 +123,9 @@ func handleInteractiveStatement(
 		return
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "错误：%v\n", err)
+		// 数据库驱动返回的原始错误直接输出，不加 sql-x 的“错误：”前缀，
+		// 方便用户区分数据库报错和 sql-x 自身的校验、配置等错误。
+		fmt.Fprintln(stderr, err)
 		return
 	}
 	if err := writeResult(result, plan, stdout, stderr); err != nil {

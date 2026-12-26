@@ -293,6 +293,30 @@ func TestConfigFileAndEnvironment(t *testing.T) {
 	}
 }
 
+func TestDatabaseErrorOutputHasNoSQLXPrefix(t *testing.T) {
+	t.Parallel()
+
+	// 单次执行时，数据库驱动返回的错误直接输出，不加“错误：”和连接前缀。
+	got := runTest(t, []string{
+		"-e", "SELECT * FROM missing_table", "--driver", "sqlite", "--path", ":memory:",
+	}, "", nil, nil)
+	if got.code != ExitFailure || got.stdout != "" {
+		t.Fatalf("数据库执行错误应返回失败且不写 stdout：%+v", got)
+	}
+	if !strings.Contains(got.stderr, "no such table: missing_table") {
+		t.Fatalf("stderr 应保留数据库驱动原文：%q", got.stderr)
+	}
+	if strings.Contains(got.stderr, "错误：") || strings.Contains(got.stderr, "执行 SQL 失败") || strings.Contains(got.stderr, "sqlite::memory:") {
+		t.Fatalf("数据库错误不应包含 sql-x 前缀或连接包装：%q", got.stderr)
+	}
+
+	// sql-x 自身的错误仍以“错误：”开头。
+	sqlxErr := runTest(t, []string{"-e", "DELETE FROM users", "--driver", "sqlite", "--path", ":memory:"}, "", nil, nil)
+	if sqlxErr.code != ExitFailure || !strings.HasPrefix(sqlxErr.stderr, "错误：") {
+		t.Fatalf("sql-x 校验错误应带“错误：”前缀：%+v", sqlxErr)
+	}
+}
+
 func TestSQLValidationHappensBeforeConnecting(t *testing.T) {
 	t.Parallel()
 

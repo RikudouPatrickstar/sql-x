@@ -136,6 +136,20 @@ func TestInteractiveContinuesAfterErrors(t *testing.T) {
 			t.Errorf("stderr 应包含 %q：%q", want, got.stderr)
 		}
 	}
+	// sql-x 自身产生的错误统一带“错误：”前缀。
+	for _, line := range strings.Split(strings.TrimRight(got.stderr, "\n"), "\n") {
+		switch {
+		case strings.Contains(line, "--allow-write"), strings.Contains(line, "一次只能执行一条"):
+			if !strings.HasPrefix(line, "错误：") {
+				t.Errorf("sql-x 错误应以“错误：”开头，实际行：%q", line)
+			}
+		case strings.Contains(line, "missing_table"):
+			// 数据库驱动返回的错误直接输出，不能带 sql-x 的包装前缀。
+			if strings.HasPrefix(line, "错误：") || strings.Contains(line, "执行 SQL 失败") {
+				t.Errorf("数据库错误应直接输出，实际行：%q", line)
+			}
+		}
+	}
 	if count := strings.Count(got.stderr, "返回 1 行"); count < 2 {
 		t.Errorf("成功语句都应打印状态摘要，实际 %q", got.stderr)
 	}

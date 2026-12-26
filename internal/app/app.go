@@ -97,7 +97,8 @@ func run(
 
 	result, err := conn.Execute(ctx, sqlText)
 	if err != nil {
-		fmt.Fprintf(stderr, "错误：%v\n", err)
+		// 数据库驱动返回的原始错误直接输出，不加 sql-x 的“错误：”前缀。
+		fmt.Fprintln(stderr, err)
 		return ExitFailure
 	}
 	if err := writeResult(result, plan, stdout, stderr); err != nil {

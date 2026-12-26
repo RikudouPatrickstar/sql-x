@@ -79,20 +79,20 @@ func Open(ctx context.Context, cfg Config) (Connection, error) {
 	if err != nil {
 		return nil, redactError(fmt.Errorf("连接 %s 失败：%w", cfg.Describe(), err), cfg.Password)
 	}
-	return &safeConnection{inner: inner, label: cfg.Describe(), password: cfg.Password}, nil
+	return &safeConnection{inner: inner, password: cfg.Password}, nil
 }
 
-// safeConnection 为底层连接返回的错误补充上下文并移除密码。
+// safeConnection 移除底层连接返回错误中的密码，不额外包装执行错误，便于调用方
+// 直接向用户展示数据库驱动的原始错误。
 type safeConnection struct {
 	inner    Connection
-	label    string
 	password string
 }
 
 func (c *safeConnection) Execute(ctx context.Context, sql string) (*Result, error) {
 	result, err := c.inner.Execute(ctx, sql)
 	if err != nil {
-		return nil, redactError(fmt.Errorf("在 %s 上执行 SQL 失败：%w", c.label, err), c.password)
+		return nil, redactError(err, c.password)
 	}
 	return result, nil
 }
