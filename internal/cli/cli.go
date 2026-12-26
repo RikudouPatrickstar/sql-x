@@ -78,10 +78,10 @@ func HelpText() string {
 交互模式：
   输入以分号结束一条 SQL 语句，支持多行输入。EOF 时会先提交剩余内容再退出。
   主提示符显示当前连接名与数据库或文件，例如 sql-x[local-postgres:appdb]>。
-  \quit 退出；\help 显示元命令帮助；\tables、\describe、\use、\connect 等
-  查看库表或切换连接，只支持完整反斜杠命令，不提供缩写和点命令。
-  输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询执行期间 Ctrl+C 取消当前查询。
-  查询结果直接输出到屏幕（标准输出），因此交互模式不支持 --output。
+  \quit 退出，\help 显示元命令帮助；\tables、\describe、\use、\connect、\format
+  等命令可查看库表、切换连接或切换输出格式。只支持完整反斜杠命令，不提供缩写和点命令。
+  输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询或元命令执行期间 Ctrl+C 取消当前操作。
+  查询结果直接输出到标准输出，因此交互模式不支持 --output。
   终端下支持行编辑和历史记录，默认历史文件为 ~/.sql-x_history。
 
 执行选项：

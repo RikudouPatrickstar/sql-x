@@ -8,7 +8,9 @@ import (
 
 // Databases 无法从普通 Oracle 会话枚举服务名，返回明确的不可用提示。
 func (c *oracleConnection) Databases(context.Context) ([]DatabaseInfo, error) {
-	return nil, fmt.Errorf("%w：Oracle 无法从普通会话枚举数据库，请使用 \\use <服务名> 或 \\connect <连接名>", ErrUnsupported)
+	return nil, &unsupportedError{
+		message: "Oracle 无法从普通会话枚举数据库，请使用 \\use <服务名> 或 \\connect <连接名>",
+	}
 }
 
 // Schemas 列出当前用户可访问的 Oracle 用户；在 Oracle 中用户与 schema 同名。

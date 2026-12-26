@@ -12,6 +12,15 @@ import (
 // ErrUnsupported 表示当前驱动无法提供某项元数据查询。
 var ErrUnsupported = errors.New("当前驱动不支持该元数据查询")
 
+// unsupportedError 提供具体的“不支持”说明，同时让 errors.Is 能识别为
+// ErrUnsupported，避免在用户可见的错误中拼出重复的通用前缀。
+type unsupportedError struct {
+	message string
+}
+
+func (e *unsupportedError) Error() string { return e.message }
+func (e *unsupportedError) Unwrap() error { return ErrUnsupported }
+
 // DatabaseInfo 描述一个可连接的数据库。
 type DatabaseInfo struct {
 	Name    string

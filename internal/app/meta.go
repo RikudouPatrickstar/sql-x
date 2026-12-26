@@ -111,7 +111,7 @@ func (s *interactiveSession) dispatchMeta(ctx context.Context, invocation meta.I
 		}
 		return false, s.metaFormat(invocation)
 	default:
-		return false, fmt.Errorf("未知元命令 %s；使用 \\help 查看全部命令", invocation.Name)
+		return false, fmt.Errorf("未知元命令 %s。使用 \\help 查看全部命令", invocation.Name)
 	}
 }
 
@@ -122,9 +122,9 @@ func validateArgCount(invocation meta.Invocation, minimum, maximum int) error {
 	}
 	command, _ := meta.Lookup(invocation.Name)
 	if len(invocation.Args) < minimum {
-		return fmt.Errorf("参数不足，用法：%s", command.Usage)
+		return fmt.Errorf("参数不足，用法：%s", meta.FormatUsage(command))
 	}
-	return fmt.Errorf("参数过多，用法：%s", command.Usage)
+	return fmt.Errorf("参数过多，用法：%s", meta.FormatUsage(command))
 }
 
 // metaHelp 输出全部帮助或单个命令帮助。
@@ -510,7 +510,7 @@ func (s *interactiveSession) resolveRelation(
 		}
 		sort.Strings(names)
 		return db.RelationInfo{}, fmt.Errorf(
-			"找到多个匹配的%s：%s；请使用 [schema.]名称 指定其中一个",
+			"找到多个匹配的%s：%s。请使用 [schema.]名称 指定其中一个",
 			label, strings.Join(names, "、"),
 		)
 	}

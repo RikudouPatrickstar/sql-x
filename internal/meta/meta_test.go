@@ -111,6 +111,23 @@ func TestHelpListsOnlyCanonicalCommands(t *testing.T) {
 	}
 }
 
+func TestLookupAndFormatUsage(t *testing.T) {
+	t.Parallel()
+
+	command, ok := Lookup("TABLES")
+	if !ok || command.Name != "tables" {
+		t.Fatalf("Lookup 应不区分大小写地找到 tables：%+v, %v", command, ok)
+	}
+	indexes, ok := Lookup("indexes")
+	if !ok {
+		t.Fatal("Lookup 应找到 indexes")
+	}
+	usage := FormatUsage(indexes)
+	if !strings.Contains(usage, `\indexes 或 \indexes [schema.]表`) {
+		t.Fatalf("FormatUsage 应使用“或”连接多个写法，实际：%q", usage)
+	}
+}
+
 func TestPatternMatching(t *testing.T) {
 	t.Parallel()
 

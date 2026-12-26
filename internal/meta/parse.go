@@ -42,15 +42,15 @@ func Parse(line string) (Invocation, error) {
 	}
 	body := strings.TrimSpace(strings.TrimPrefix(trimmed, `\`))
 	if body == "" {
-		return Invocation{}, fmt.Errorf(`元命令不能为空；使用 \help 查看全部命令`)
+		return Invocation{}, fmt.Errorf(`元命令不能为空。使用 \help 查看全部命令`)
 	}
 
 	name, rest := splitFirstWord(body)
 	name = strings.ToLower(name)
 	if _, ok := Lookup(name); !ok {
-		message := fmt.Sprintf("未知元命令 \\%s；使用 \\help 查看全部命令", name)
+		message := fmt.Sprintf("未知元命令 \\%s。使用 \\help 查看全部命令", name)
 		if hint, exists := legacyHints[name]; exists {
-			message = fmt.Sprintf("未知元命令 \\%s；是否想输入 %s？使用 \\help 查看全部命令", name, hint)
+			message = fmt.Sprintf("未知元命令 \\%s，是否想输入 %s？使用 \\help 查看全部命令", name, hint)
 		}
 		return Invocation{}, fmt.Errorf("%s", message)
 	}
