@@ -46,6 +46,15 @@ func (c *sqlServerConnection) Schemas(ctx context.Context) ([]SchemaInfo, error)
 	return infos, nil
 }
 
+// CurrentSchema 返回当前用户的默认 schema，用于解析未限定对象名。
+func (c *sqlServerConnection) CurrentSchema(ctx context.Context) (string, error) {
+	schema, err := queryScalarText(ctx, c.db, "SELECT SCHEMA_NAME()")
+	if err != nil {
+		return "", finishInspectionError("查询 SQL Server 当前 schema", err)
+	}
+	return schema, nil
+}
+
 // Relations 列出当前 SQL Server 数据库中的用户表或视图。
 func (c *sqlServerConnection) Relations(ctx context.Context, kind RelationKind) ([]RelationInfo, error) {
 	source := "sys.tables"

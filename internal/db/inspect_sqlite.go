@@ -34,6 +34,12 @@ func (c *sqliteConnection) Schemas(ctx context.Context) ([]SchemaInfo, error) {
 	return infos, nil
 }
 
+// CurrentSchema 返回空字符串。SQLite 没有当前 schema，未限定对象名按 temp、
+// main 和 ATTACH 顺序查找。
+func (c *sqliteConnection) CurrentSchema(context.Context) (string, error) {
+	return "", nil
+}
+
 // Relations 遍历所有数据库别名的 sqlite_master，列出用户表或视图。
 func (c *sqliteConnection) Relations(ctx context.Context, kind RelationKind) ([]RelationInfo, error) {
 	schemas, err := c.sqliteSchemas(ctx)

@@ -131,6 +131,16 @@ func (c *safeConnection) Schemas(ctx context.Context) ([]SchemaInfo, error) {
 	return infos, redactError(err, c.password)
 }
 
+// CurrentSchema 转发当前 schema 查询，并移除错误中可能出现的密码。
+func (c *safeConnection) CurrentSchema(ctx context.Context) (string, error) {
+	inspector, err := c.inspector()
+	if err != nil {
+		return "", err
+	}
+	schema, err := inspector.CurrentSchema(ctx)
+	return schema, redactError(err, c.password)
+}
+
 // Relations 转发表或视图列表查询，并移除错误中可能出现的密码。
 func (c *safeConnection) Relations(ctx context.Context, kind RelationKind) ([]RelationInfo, error) {
 	inspector, err := c.inspector()

@@ -30,6 +30,16 @@ func (c *oracleConnection) Schemas(ctx context.Context) ([]SchemaInfo, error) {
 	return infos, nil
 }
 
+// CurrentSchema 返回当前会话的 CURRENT_SCHEMA，可能不同于登录用户。
+func (c *oracleConnection) CurrentSchema(ctx context.Context) (string, error) {
+	schema, err := queryScalarText(ctx, c.db,
+		"SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL")
+	if err != nil {
+		return "", finishInspectionError("查询 Oracle 当前 schema", err)
+	}
+	return schema, nil
+}
+
 // Relations 列出 Oracle 中可访问的表或视图，并排除回收站对象和嵌套表。
 func (c *oracleConnection) Relations(ctx context.Context, kind RelationKind) ([]RelationInfo, error) {
 	query := `

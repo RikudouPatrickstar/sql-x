@@ -76,6 +76,9 @@ type Inspector interface {
 	Databases(ctx context.Context) ([]DatabaseInfo, error)
 	// Schemas 列出 schema；可以为空字符串所有者的驱动返回空 Owner。
 	Schemas(ctx context.Context) ([]SchemaInfo, error)
+	// CurrentSchema 返回当前会话解析未限定对象名时使用的默认 schema。
+	// MySQL 返回当前数据库；SQLite 没有当前 schema 概念，返回空字符串。
+	CurrentSchema(ctx context.Context) (string, error)
 	// Relations 按类型列出表或视图。
 	Relations(ctx context.Context, kind RelationKind) ([]RelationInfo, error)
 	// Describe 返回指定 schema 下确定对象的列结构。
@@ -114,6 +117,19 @@ func queryRawRows(ctx context.Context, database *sql.DB, query string, args ...a
 		return nil, err
 	}
 	return result, nil
+}
+
+// queryScalarText 执行只返回一列一行的 catalog 查询，并将结果转换为文本。
+// 查询没有返回行或值为 NULL 时返回空字符串。
+func queryScalarText(ctx context.Context, database *sql.DB, query string, args ...any) (string, error) {
+	rows, err := queryRawRows(ctx, database, query, args...)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
+		return "", nil
+	}
+	return rawText(rawRow(rows[0], 0)), nil
 }
 
 // rawText 把 database/sql 驱动返回的常见标量转换为文本。catalog 查询中的布尔

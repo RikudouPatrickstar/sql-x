@@ -35,7 +35,7 @@ var commands = []Command{
 		Name:    "conninfo",
 		Usage:   `\conninfo`,
 		Summary: "显示当前连接信息（不含密码）",
-		Details: "显示当前命名连接、驱动、主机、端口、数据库或文件以及用户，不含密码。",
+		Details: "显示当前命名连接、驱动、主机、端口、数据库或文件以及用户。PostgreSQL、SQL Server 和 Oracle 还会显示当前 schema，不含密码。",
 	},
 	{
 		Name:    "connections",

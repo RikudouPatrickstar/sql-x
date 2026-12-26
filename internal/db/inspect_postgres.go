@@ -46,6 +46,15 @@ func (c *postgresConnection) Schemas(ctx context.Context) ([]SchemaInfo, error) 
 	return infos, nil
 }
 
+// CurrentSchema 返回 search_path 中第一个有效 schema，没有有效 schema 时返回空字符串。
+func (c *postgresConnection) CurrentSchema(ctx context.Context) (string, error) {
+	schema, err := queryScalarText(ctx, c.db, "SELECT current_schema()")
+	if err != nil {
+		return "", finishInspectionError("查询 PostgreSQL 当前 schema", err)
+	}
+	return schema, nil
+}
+
 // Relations 列出 PostgreSQL 的表或视图。
 func (c *postgresConnection) Relations(ctx context.Context, kind RelationKind) ([]RelationInfo, error) {
 	relationKinds := "('r', 'p', 'f')"

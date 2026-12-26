@@ -109,10 +109,16 @@ connections:
 // runTypeCoverageCLI 通过 app.Run 执行一次命令行调用。
 func runTypeCoverageCLI(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
+	return runTypeCoverageCLIWithInput(t, "", args...)
+}
+
+// runTypeCoverageCLIWithInput 通过 app.Run 执行一次带标准输入的调用。
+func runTypeCoverageCLIWithInput(t *testing.T, stdin string, args ...string) (int, string, string) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	code := Run(ctx, args, strings.NewReader(""), &stdout, &stderr, "test")
+	code := Run(ctx, args, strings.NewReader(stdin), &stdout, &stderr, "test")
 	return code, stdout.String(), stderr.String()
 }
 
@@ -222,6 +228,36 @@ func TestTypeCoverage(t *testing.T) {
 					t.Errorf("markdown 输出缺少表头：\n%s", stdout)
 				}
 				requireVisibleOutputMarkers(t, stdout)
+			})
+
+			// 交互模式下的连接信息，支持当前 schema 的驱动应显示非空值。
+			t.Run("conninfo", func(t *testing.T) {
+				code, stdout, stderr := runTypeCoverageCLIWithInput(t,
+					"\\conninfo\n\\quit\n", "--config", configPath, "-i")
+				if code != ExitSuccess {
+					t.Fatalf("交互模式退出码 = %d，期望 %d，stderr=%s", code, ExitSuccess, stderr)
+				}
+				if stdout != "" {
+					t.Errorf("conninfo 不应写 stdout：%q", stdout)
+				}
+				for _, want := range []string{"连接名：target", "驱动：" + target.driver} {
+					if !strings.Contains(stderr, want) {
+						t.Errorf("conninfo 缺少 %q：%q", want, stderr)
+					}
+				}
+				currentSchema := ""
+				for _, line := range strings.Split(stderr, "\n") {
+					if strings.HasPrefix(line, "当前 schema：") {
+						currentSchema = strings.TrimPrefix(line, "当前 schema：")
+					}
+				}
+				showSchema := target.name == "postgres" || target.name == "sqlserver" || target.name == "oracle"
+				if showSchema && currentSchema == "" {
+					t.Errorf("conninfo 应显示当前 schema：%q", stderr)
+				}
+				if !showSchema && currentSchema != "" {
+					t.Errorf("conninfo 不应显示当前 schema：%q", stderr)
+				}
 			})
 
 			// 默认只读拦截写操作。

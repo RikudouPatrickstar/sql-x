@@ -96,6 +96,23 @@ func runInspectorIntegration(t *testing.T, prefix, driver string, defaultPort in
 	if err != nil || len(schemas) == 0 {
 		t.Fatalf("Schemas() = %+v, err=%v", schemas, err)
 	}
+	currentSchema, err := inspector.CurrentSchema(ctx)
+	if err != nil {
+		t.Fatalf("CurrentSchema() 返回错误：%v", err)
+	}
+	if currentSchema == "" {
+		t.Fatal("CurrentSchema() 返回空字符串")
+	}
+	schemaFound := false
+	for _, schema := range schemas {
+		if strings.EqualFold(schema.Name, currentSchema) {
+			schemaFound = true
+			break
+		}
+	}
+	if !schemaFound {
+		t.Fatalf("CurrentSchema() = %q，不在 Schemas() 结果中：%+v", currentSchema, schemas)
+	}
 
 	tableRelation, ok := findRelation(t, inspector, ctx, RelationTable, table)
 	if !ok {

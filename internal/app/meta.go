@@ -58,8 +58,7 @@ func (s *interactiveSession) dispatchMeta(ctx context.Context, invocation meta.I
 		if err := validateArgCount(invocation, 0, 0); err != nil {
 			return false, err
 		}
-		s.printConnInfo()
-		return false, nil
+		return false, s.metaConnInfo(ctx)
 	case "connections":
 		if err := validateArgCount(invocation, 0, 0); err != nil {
 			return false, err
@@ -141,8 +140,9 @@ func (s *interactiveSession) metaHelp(invocation meta.Invocation) error {
 	return nil
 }
 
-// printConnInfo 把当前生效的连接信息写入 stderr，不包含密码。
-func (s *interactiveSession) printConnInfo() {
+// metaConnInfo 把当前生效的连接信息写入 stderr，不包含密码。支持当前 schema
+// 的驱动会实时查询会话状态，查询失败只输出警告，不影响其余信息。
+func (s *interactiveSession) metaConnInfo(ctx context.Context) error {
 	name := s.settings.ConnectionName
 	if name == "" {
 		name = "<无>"
@@ -151,12 +151,37 @@ func (s *interactiveSession) printConnInfo() {
 	fmt.Fprintf(s.stderr, "驱动：%s\n", s.settings.Driver)
 	if s.settings.Driver.IsSQLite() {
 		fmt.Fprintf(s.stderr, "文件：%s\n", s.settings.Path)
-		return
+		return nil
 	}
 	fmt.Fprintf(s.stderr, "主机：%s\n", s.settings.Host)
 	fmt.Fprintf(s.stderr, "端口：%d\n", s.settings.Port)
 	fmt.Fprintf(s.stderr, "数据库：%s\n", s.settings.Database)
+	s.printCurrentSchema(ctx)
 	fmt.Fprintf(s.stderr, "用户：%s\n", s.settings.User)
+	return nil
+}
+
+// printCurrentSchema 显示 PostgreSQL、SQL Server 和 Oracle 的当前 schema。
+// MySQL 的 schema 与数据库相同，SQLite 没有当前 schema，因此都不显示。
+func (s *interactiveSession) printCurrentSchema(ctx context.Context) {
+	switch s.settings.Driver {
+	case config.DriverPostgres, config.DriverSQLServer, config.DriverOracle:
+	default:
+		return
+	}
+	inspector, err := s.inspector()
+	if err != nil {
+		fmt.Fprintf(s.stderr, "警告：查询当前 schema 失败：%v\n", err)
+		return
+	}
+	schema, err := inspector.CurrentSchema(ctx)
+	if err != nil {
+		fmt.Fprintf(s.stderr, "警告：%v\n", err)
+		return
+	}
+	if schema != "" {
+		fmt.Fprintf(s.stderr, "当前 schema：%s\n", schema)
+	}
 }
 
 // metaConnections 列出配置文件中的命名连接。目标来自配置文件而不是命令行

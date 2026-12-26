@@ -42,6 +42,15 @@ func (c *mysqlConnection) Schemas(ctx context.Context) ([]SchemaInfo, error) {
 	return infos, nil
 }
 
+// CurrentSchema 返回当前数据库。MySQL 中 schema 与数据库是同一个概念。
+func (c *mysqlConnection) CurrentSchema(ctx context.Context) (string, error) {
+	schema, err := queryScalarText(ctx, c.db, "SELECT DATABASE()")
+	if err != nil {
+		return "", finishInspectionError("查询 MySQL 当前 schema", err)
+	}
+	return schema, nil
+}
+
 // Relations 列出 MySQL/MariaDB 的表或视图。
 func (c *mysqlConnection) Relations(ctx context.Context, kind RelationKind) ([]RelationInfo, error) {
 	tableType := "BASE TABLE"
