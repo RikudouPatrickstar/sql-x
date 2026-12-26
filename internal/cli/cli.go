@@ -25,6 +25,7 @@ type Options struct {
 
 	AllowWrite bool
 
+	NoConfig      bool
 	ConfigPath    string
 	ConfigPathSet bool
 	Connection    string
@@ -94,6 +95,7 @@ func HelpText() string {
       --allow-write                允许执行写操作并跳过只读检查（默认只读）
 
 连接与配置：
+      --no-config                  忽略配置文件和 SQL_X_CONFIG，只使用命令行连接选项
   -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找
   -n, --connection <NAME>          使用配置文件中的命名连接
   -t, --driver <DRIVER>            数据库驱动：postgres、mysql、mariadb、sqlite、sqlserver、oracle
@@ -125,6 +127,8 @@ func HelpText() string {
   官方驱动的 ORACLE_GO_*。
 
   优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
+  显式 --driver 与自动选中的连接驱动不同时，会忽略该连接并使用临时连接。
+  字符串选项传空字符串，或把端口、连接超时设为 0，可清除从配置继承的值。
 
 示例：
   sql-x report.sql --connection prod --format csv
@@ -146,6 +150,7 @@ func Parse(args []string) (*Options, error) {
 	fs.BoolVarP(&opts.Interactive, "interactive", "i", false, "进入交互模式")
 	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "允许执行写操作并跳过只读检查")
 
+	fs.BoolVar(&opts.NoConfig, "no-config", false, "忽略配置文件和 SQL_X_CONFIG")
 	fs.StringVarP(&opts.ConfigPath, "config", "c", "", "配置文件路径")
 	fs.StringVarP(&opts.Connection, "connection", "n", "", "配置中的命名连接")
 	fs.StringVarP(&opts.Driver, "driver", "t", "", "数据库驱动")
@@ -208,6 +213,13 @@ func Parse(args []string) (*Options, error) {
 		opts.HasSQLFile = true
 	}
 
+	if opts.NoConfig && opts.ConfigPathSet {
+		return nil, fmt.Errorf("--no-config 不能与 --config 同时使用")
+	}
+	if opts.NoConfig && opts.ConnectionSet {
+		return nil, fmt.Errorf("--no-config 不能与 --connection 同时使用")
+	}
+
 	switch {
 	case opts.HasSQLFile && opts.ExecuteSet:
 		return nil, fmt.Errorf("SQL 文件与 --execute 只能提供一个")
@@ -223,6 +235,7 @@ func Parse(args []string) (*Options, error) {
 // Overrides 把命令行连接选项转换为配置解析层使用的覆盖结构。
 func (o *Options) Overrides() config.Overrides {
 	return config.Overrides{
+		NoConfig:       o.NoConfig,
 		ConfigPath:     o.ConfigPath,
 		ConfigPathSet:  o.ConfigPathSet,
 		Connection:     o.Connection,

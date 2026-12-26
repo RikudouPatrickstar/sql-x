@@ -29,6 +29,8 @@ const (
 
 // Overrides 是命令行提供的覆盖值。Set 字段用于区分“未传入”和“传入了零值”。
 type Overrides struct {
+	// NoConfig 忽略配置文件和环境变量 SQL_X_CONFIG，只使用命令行选项。
+	NoConfig      bool
 	ConfigPath    string
 	ConfigPathSet bool
 	Connection    string
@@ -106,6 +108,14 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 	if getenv == nil {
 		getenv = os.Getenv
 	}
+	if overrides.NoConfig {
+		if overrides.ConfigPathSet {
+			return nil, fmt.Errorf("--no-config 不能与 --config 同时使用")
+		}
+		if overrides.ConnectionSet {
+			return nil, fmt.Errorf("--no-config 不能与 --connection 同时使用")
+		}
+	}
 	if overrides.ConfigPathSet && strings.TrimSpace(overrides.ConfigPath) == "" {
 		return nil, fmt.Errorf("配置文件路径不能为空")
 	}
@@ -113,54 +123,93 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 		return nil, fmt.Errorf("连接名称不能为空")
 	}
 
-	explicitPath, hasExplicitPath := "", false
-	envConfigPath := getenv(EnvConfig)
-	switch {
-	case overrides.ConfigPathSet:
-		explicitPath, hasExplicitPath = overrides.ConfigPath, true
-	case envConfigPath != "":
-		explicitPath, hasExplicitPath = envConfigPath, true
-	}
-
 	var (
 		cfg        *fileConfig
 		configPath string
 		searched   []string
 	)
-	if hasExplicitPath {
-		searched = []string{explicitPath}
-		loaded, err := loadConfigFile(explicitPath, true)
-		if err != nil {
-			return nil, err
+	if !overrides.NoConfig {
+		explicitPath, hasExplicitPath := "", false
+		envConfigPath := getenv(EnvConfig)
+		switch {
+		case overrides.ConfigPathSet:
+			explicitPath, hasExplicitPath = overrides.ConfigPath, true
+		case envConfigPath != "":
+			explicitPath, hasExplicitPath = envConfigPath, true
 		}
-		cfg, configPath = loaded, explicitPath
-	} else {
-		searched = append([]string(nil), autoCandidates...)
-		for _, candidate := range searched {
-			loaded, err := loadConfigFile(candidate, false)
+		if hasExplicitPath {
+			searched = []string{explicitPath}
+			loaded, err := loadConfigFile(explicitPath, true)
 			if err != nil {
 				return nil, err
 			}
-			if loaded != nil {
-				cfg, configPath = loaded, candidate
-				break
+			cfg, configPath = loaded, explicitPath
+		} else {
+			searched = append([]string(nil), autoCandidates...)
+			for _, candidate := range searched {
+				loaded, err := loadConfigFile(candidate, false)
+				if err != nil {
+					return nil, err
+				}
+				if loaded != nil {
+					cfg, configPath = loaded, candidate
+					break
+				}
 			}
 		}
 	}
 
-	connectionName, connection, err := selectConnection(cfg, configPath, overrides.ConnectionSet, overrides.Connection, searched)
-	if err != nil {
-		return nil, err
-	}
-
-	// ---------- 驱动 ----------
-	driver, driverSet := ptrValueField(connection, func(c *connectionConfig) *Driver { return c.Driver })
+	// 命令行驱动优先解析，用于判断是否与所选连接兼容。
+	var (
+		cliDriver    Driver
+		cliDriverSet bool
+	)
 	if overrides.DriverSet {
 		parsed, err := ParseDriver(overrides.Driver)
 		if err != nil {
 			return nil, fmt.Errorf("--driver 的值无效：%w", err)
 		}
-		driver, driverSet = parsed, true
+		cliDriver, cliDriverSet = parsed, true
+	}
+
+	// 连接选择规则：显式请求的连接必须存在且驱动兼容。未显式请求连接时，
+	// 自动选中的连接只有在其驱动缺失或与 --driver 一致时才作为合并基础，
+	// 否则视为临时命令行连接，避免不同驱动的字段相互污染。
+	var (
+		connectionName string
+		connection     *connectionConfig
+	)
+	switch {
+	case overrides.ConnectionSet:
+		name, selected, err := selectConnection(cfg, configPath, true, overrides.Connection, searched)
+		if err != nil {
+			return nil, err
+		}
+		if cliDriverSet && selected != nil && selected.Driver != nil && *selected.Driver != cliDriver {
+			return nil, fmt.Errorf(
+				"连接 %q 使用驱动 %s，与 --driver %s 冲突。请省略 --connection 创建临时连接，或使用 --no-config",
+				name, *selected.Driver, cliDriver,
+			)
+		}
+		connectionName, connection = name, selected
+	case cliDriverSet:
+		name, selected := autoSelectConnection(cfg)
+		if selected != nil && selected.Driver != nil && *selected.Driver != cliDriver {
+			name, selected = "", nil
+		}
+		connectionName, connection = name, selected
+	default:
+		name, selected, err := selectConnection(cfg, configPath, false, "", searched)
+		if err != nil {
+			return nil, err
+		}
+		connectionName, connection = name, selected
+	}
+
+	// ---------- 驱动 ----------
+	driver, driverSet := ptrValueField(connection, func(c *connectionConfig) *Driver { return c.Driver })
+	if cliDriverSet {
+		driver, driverSet = cliDriver, true
 	}
 	if !driverSet {
 		return nil, fmt.Errorf("必须指定数据库驱动：请使用 --driver <DRIVER>，或在连接配置中设置 driver")
@@ -174,7 +223,14 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 	if connection != nil && connection.ConnectTimeout != nil {
 		cfgTimeout, cfgTimeoutSet = time.Duration(*connection.ConnectTimeout), true
 	}
-	timeout, timeoutSet := pick(overrides.TimeoutSet, overrides.ConnectTimeout, cfgTimeoutSet, cfgTimeout)
+	timeout, timeoutSet := cfgTimeout, cfgTimeoutSet
+	if overrides.TimeoutSet {
+		if overrides.ConnectTimeout == 0 {
+			timeout, timeoutSet = 0, false
+		} else {
+			timeout, timeoutSet = overrides.ConnectTimeout, true
+		}
+	}
 	if !timeoutSet {
 		timeout = DefaultConnectTimeout
 	}
@@ -185,32 +241,32 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 	// ---------- SQLite ----------
 	if driver.IsSQLite() {
 		var unsupported []string
-		if overrides.HostSet || (connection != nil && connection.Host != nil) {
+		if _, set := resolveStringField(overrides.HostSet, overrides.Host, connection, func(c *connectionConfig) *string { return c.Host }); set {
 			unsupported = append(unsupported, "host")
 		}
-		if overrides.PortSet || (connection != nil && connection.Port != nil) {
+		if _, set := resolveIntField(overrides.PortSet, overrides.Port, connection, func(c *connectionConfig) *int { return c.Port }); set {
 			unsupported = append(unsupported, "port")
 		}
-		if overrides.UserSet || (connection != nil && connection.User != nil) {
+		if _, set := resolveStringField(overrides.UserSet, overrides.User, connection, func(c *connectionConfig) *string { return c.User }); set {
 			unsupported = append(unsupported, "user")
 		}
-		if overrides.PasswordSet || (connection != nil && connection.Password != nil) {
+		if _, set := resolveStringField(overrides.PasswordSet, overrides.Password, connection, func(c *connectionConfig) *string { return c.Password }); set {
 			unsupported = append(unsupported, "password")
 		}
-		if overrides.DatabaseSet || (connection != nil && connection.Database != nil) {
+		if _, set := resolveStringField(overrides.DatabaseSet, overrides.Database, connection, func(c *connectionConfig) *string { return c.Database }); set {
 			unsupported = append(unsupported, "database")
 		}
-		if overrides.TLSModeSet || overrides.TLSCAFileSet || (connection != nil && connection.TLS != nil) {
+		tlsPresent := (connection != nil && connection.TLS != nil) ||
+			(overrides.TLSModeSet && strings.TrimSpace(overrides.TLSMode) != "") ||
+			(overrides.TLSCAFileSet && strings.TrimSpace(overrides.TLSCAFile) != "")
+		if tlsPresent {
 			unsupported = append(unsupported, "tls")
 		}
 		if len(unsupported) > 0 {
 			return nil, fmt.Errorf("sqlite 不支持以下选项：%s", strings.Join(unsupported, "、"))
 		}
 
-		path, pathSet := ptrValueField(connection, func(c *connectionConfig) *string { return c.Path })
-		if overrides.PathSet {
-			path, pathSet = overrides.Path, true
-		}
+		path, pathSet := resolveStringField(overrides.PathSet, overrides.Path, connection, func(c *connectionConfig) *string { return c.Path })
 		if !pathSet {
 			return nil, fmt.Errorf("sqlite 缺少必填项 path，请使用 --path <PATH> 或在连接配置中设置 path")
 		}
@@ -228,14 +284,11 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 	}
 
 	// ---------- 网络数据库 ----------
-	if overrides.PathSet || (connection != nil && connection.Path != nil) {
+	if _, pathSet := resolveStringField(overrides.PathSet, overrides.Path, connection, func(c *connectionConfig) *string { return c.Path }); pathSet {
 		return nil, fmt.Errorf("%s 不支持 path，请使用 database 指定数据库名（path 仅用于 SQLite）", driver)
 	}
 
-	host, hostSet := ptrValueField(connection, func(c *connectionConfig) *string { return c.Host })
-	if overrides.HostSet {
-		host, hostSet = overrides.Host, true
-	}
+	host, hostSet := resolveStringField(overrides.HostSet, overrides.Host, connection, func(c *connectionConfig) *string { return c.Host })
 	if !hostSet {
 		host = DefaultHost
 	}
@@ -243,10 +296,7 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 		return nil, fmt.Errorf("%s 的 host 不能为空", driver)
 	}
 
-	port, portSet := ptrValueField(connection, func(c *connectionConfig) *int { return c.Port })
-	if overrides.PortSet {
-		port, portSet = overrides.Port, true
-	}
+	port, portSet := resolveIntField(overrides.PortSet, overrides.Port, connection, func(c *connectionConfig) *int { return c.Port })
 	if !portSet {
 		port = driver.DefaultPort()
 	}
@@ -254,26 +304,17 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 		return nil, fmt.Errorf("端口必须在 1 到 65535 之间，当前为 %d", port)
 	}
 
-	user, userSet := ptrValueField(connection, func(c *connectionConfig) *string { return c.User })
-	if overrides.UserSet {
-		user, userSet = overrides.User, true
-	}
+	user, userSet := resolveStringField(overrides.UserSet, overrides.User, connection, func(c *connectionConfig) *string { return c.User })
 	if !userSet || strings.TrimSpace(user) == "" {
 		return nil, fmt.Errorf("%s 缺少必填项 user，请使用 --user <USER> 或在连接配置中设置 user", driver)
 	}
 
-	password, passwordSet := ptrValueField(connection, func(c *connectionConfig) *string { return c.Password })
-	if overrides.PasswordSet {
-		password, passwordSet = overrides.Password, true
-	}
+	password, passwordSet := resolveStringField(overrides.PasswordSet, overrides.Password, connection, func(c *connectionConfig) *string { return c.Password })
 	if !passwordSet {
 		password = ""
 	}
 
-	database, databaseSet := ptrValueField(connection, func(c *connectionConfig) *string { return c.Database })
-	if overrides.DatabaseSet {
-		database, databaseSet = overrides.Database, true
-	}
+	database, databaseSet := resolveStringField(overrides.DatabaseSet, overrides.Database, connection, func(c *connectionConfig) *string { return c.Database })
 	if !databaseSet || strings.TrimSpace(database) == "" {
 		return nil, fmt.Errorf("%s 缺少必填项 database，请使用 --database <NAME> 或在连接配置中设置 database", driver)
 	}
@@ -286,11 +327,15 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 		return c.TLS.Mode
 	})
 	if overrides.TLSModeSet {
-		parsed, err := ParseTLSMode(overrides.TLSMode)
-		if err != nil {
-			return nil, fmt.Errorf("--tls-mode 的值无效：%w", err)
+		if strings.TrimSpace(overrides.TLSMode) == "" {
+			mode, modeSet = "", false
+		} else {
+			parsed, err := ParseTLSMode(overrides.TLSMode)
+			if err != nil {
+				return nil, fmt.Errorf("--tls-mode 的值无效：%w", err)
+			}
+			mode, modeSet = parsed, true
 		}
-		mode, modeSet = parsed, true
 	}
 	if !modeSet {
 		mode = driver.defaultTLSMode()
@@ -334,6 +379,29 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 		ConnectionName: connectionName,
 		ConfigPath:     configPath,
 	}, nil
+}
+
+// autoSelectConnection 在无需报错的前提下尝试选择默认连接，供命令行驱动
+// 判断是否复用已有命名连接。配置无法无歧义地确定连接时返回 nil。
+func autoSelectConnection(cfg *fileConfig) (string, *connectionConfig) {
+	if cfg == nil {
+		return "", nil
+	}
+	if cfg.DefaultConnection != "" {
+		if connection, ok := cfg.Connections[cfg.DefaultConnection]; ok {
+			return cfg.DefaultConnection, &connection
+		}
+		return "", nil
+	}
+	if connection, ok := cfg.Connections["default"]; ok {
+		return "default", &connection
+	}
+	names := slices.Sorted(maps.Keys(cfg.Connections))
+	if len(names) == 1 {
+		connection := cfg.Connections[names[0]]
+		return names[0], &connection
+	}
+	return "", nil
 }
 
 // selectConnection 按以下规则选择命名连接：
@@ -443,16 +511,35 @@ func parseConfig(data []byte) (*fileConfig, error) {
 	return &cfg, nil
 }
 
-// pick 按“命令行优先于连接配置”的规则选择字段值。
-func pick[T any](cliSet bool, cliValue T, cfgSet bool, cfgValue T) (T, bool) {
+// resolveStringField 合并可清除的字符串字段。命令行显式传入空字符串表示清除
+// 从连接配置继承的值，随后由调用方按默认值或必填规则处理。
+func resolveStringField(cliSet bool, cliValue string, connection *connectionConfig, field func(*connectionConfig) *string) (string, bool) {
+	cfgValue, cfgSet := ptrValueField(connection, field)
 	if cliSet {
+		if cliValue == "" {
+			return "", false
+		}
 		return cliValue, true
 	}
 	if cfgSet {
 		return cfgValue, true
 	}
-	var zero T
-	return zero, false
+	return "", false
+}
+
+// resolveIntField 合并可清除的整数字段。命令行显式传入 0 表示清除配置继承值。
+func resolveIntField(cliSet bool, cliValue int, connection *connectionConfig, field func(*connectionConfig) *int) (int, bool) {
+	cfgValue, cfgSet := ptrValueField(connection, field)
+	if cliSet {
+		if cliValue == 0 {
+			return 0, false
+		}
+		return cliValue, true
+	}
+	if cfgSet {
+		return cfgValue, true
+	}
+	return 0, false
 }
 
 // ptrValueField 从连接配置中读取可选字段；连接或字段为 nil 时返回未设置。

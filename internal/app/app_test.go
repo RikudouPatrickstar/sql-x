@@ -293,6 +293,56 @@ func TestConfigFileAndEnvironment(t *testing.T) {
 	}
 }
 
+func TestCLIDriverIgnoresConflictingAutoConfig(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "sql-x.yaml")
+	configContent := "default_connection: local-postgres\n" +
+		"connections:\n" +
+		"  local-postgres:\n" +
+		"    driver: postgres\n" +
+		"    host: 127.0.0.1\n" +
+		"    port: 1\n" +
+		"    user: app\n" +
+		"    password: secret\n" +
+		"    database: appdb\n" +
+		"    tls:\n" +
+		"      mode: verify-full\n" +
+		"      ca_file: /missing/ca.pem\n"
+	if err := os.WriteFile(configPath, []byte(configContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := runTest(t, []string{
+		"-e", "SELECT 1 AS n", "--driver", "sqlite", "--path", ":memory:",
+	}, "", nil, []string{configPath})
+	if got.code != ExitSuccess || !strings.Contains(got.stdout, "| 1") {
+		t.Fatalf("命令行 SQLite 连接不应受默认 postgres 配置影响：%+v", got)
+	}
+
+	// 显式 --connection 与命令行驱动冲突时报错。
+	conflict := runTest(t, []string{
+		"-e", "SELECT 1", "--connection", "local-postgres",
+		"--driver", "sqlite", "--path", ":memory:",
+	}, "", nil, []string{configPath})
+	if conflict.code != ExitFailure || !strings.Contains(conflict.stderr, "冲突") {
+		t.Fatalf("显式连接与驱动冲突应报错：%+v", conflict)
+	}
+
+	// --no-config 完全忽略损坏的配置文件和 SQL_X_CONFIG。
+	badConfig := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(badConfig, []byte("connections: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ignored := runTest(t, []string{
+		"-e", "SELECT 2 AS n", "--no-config", "--driver", "sqlite", "--path", ":memory:",
+	}, "", map[string]string{"SQL_X_CONFIG": badConfig}, []string{badConfig})
+	if ignored.code != ExitSuccess || !strings.Contains(ignored.stdout, "| 2") {
+		t.Fatalf("--no-config 应忽略配置：%+v", ignored)
+	}
+}
+
 func TestDatabaseErrorOutputHasNoSQLXPrefix(t *testing.T) {
 	t.Parallel()
 
