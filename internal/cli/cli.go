@@ -67,7 +67,7 @@ type Options struct {
 
 // HelpText 返回完整的命令行帮助文本。
 func HelpText() string {
-	return `sql-x 对数据库执行 SQL 或进入交互式会话。终端显示表格，导出支持 CSV、TSV、JSON、JSONL 和 Markdown。
+	return `sql-x 对数据库执行 SQL 或进入交互式会话。终端默认显示表格，导出支持 CSV、TSV、JSON、JSONL 和 Markdown。
 
 用法：
   sql-x [选项] <SQL_FILE>
@@ -81,15 +81,15 @@ func HelpText() string {
 
 交互模式：
   输入以分号结束一条 SQL 语句，支持多行输入。EOF 时会先提交剩余内容再退出。
-  主提示符显示当前连接名与数据库或文件，例如 sql-x[local-postgres:appdb]>。
+  主提示符显示当前连接名（或驱动）与数据库或文件，例如 sql-x[local-postgres:appdb]>。
   \quit 退出，\help 显示元命令帮助。\tables、\describe、\use、\connect
   等命令可查看库表或切换连接。只支持完整反斜杠命令，不提供缩写和点命令。
   输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询或元命令执行期间 Ctrl+C 取消当前操作。
-  查询结果固定按 table 格式输出到标准输出，交互模式不支持其他 --format 取值。
+  查询结果固定使用 table 格式，交互模式不支持其他 --format 取值。
   交互模式不支持 --output 和 --max-rows。
-  终端下结果使用内置全屏查看器分页显示：表头固定，↑/↓、PgUp/PgDn、Home/End、
-  G 读完全部、←/→ 按列滚动，q/Esc 退出。退出后不保留全屏画面。
-  已读完且能在当前终端内完整显示的小结果直接按表格输出，不进入全屏查看器。
+  标准输入输出都是终端时，结果使用内置全屏查看器分页显示：表头固定，
+  ↑/↓、PgUp/PgDn、Home/End、G 读完全部、←/→ 按列滚动，q/Esc/Ctrl+C 退出。
+  退出后不保留全屏画面。已读完且能在当前终端内完整显示的小结果直接按表格输出。
   可使用 --no-pager 或在会话中用 \\pager auto|on|off 切换分页。
   终端下支持行编辑和历史记录，默认历史文件为 ~/.sql-x_history。
 
@@ -97,7 +97,7 @@ func HelpText() string {
       --allow-write                允许执行写操作并跳过只读检查（默认只读）
 
 连接与配置：
-      --no-config                  忽略配置文件和 SQL_X_CONFIG，只使用命令行连接选项
+      --no-config                  忽略配置文件和 SQL_X_CONFIG，只使用命令行连接选项和内置默认值
   -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找
   -n, --connection <NAME>          使用配置文件中的命名连接
   -t, --driver <DRIVER>            数据库驱动：postgres、mysql、mariadb、sqlite、sqlserver、oracle
@@ -112,12 +112,13 @@ func HelpText() string {
       --connect-timeout <DURATION> 连接超时，如 10s、1m（默认 10s，范围 1s 到 1h）
 
 输出选项：
-  -f, --format <FORMAT>            csv、tsv、json、jsonl、markdown，交互模式和终端默认 table
-                                   （非终端默认 csv，指定 --output 时默认 csv）
+  -f, --format <FORMAT>            输出格式：table、csv、tsv、json、jsonl（别名 ndjson）、
+                                   markdown（table 仅终端；未指定时终端默认 table，
+                                   非终端或指定 --output 时默认 csv）
   -o, --output <FILE>              输出文件，使用 - 写入标准输出（交互模式不支持）
       --no-header                  省略 CSV 或 TSV 的表头行
       --max-rows <N>               最多输出 N 行（非交互模式，N 必须为正整数）
-      --no-pager                   禁用交互模式的内置全屏分页查看器
+      --no-pager                   启动时禁用交互模式的内置全屏分页查看器
 
 其他：
   -h, --help                       显示帮助
@@ -126,13 +127,14 @@ func HelpText() string {
 配置文件：
   查找顺序为 --config、环境变量 SQL_X_CONFIG、可执行文件同级 sql-x.yaml、
   用户主目录 .sql-x.yaml、Unix 系统 /etc/sql-x/config.yaml。只加载第一个
-  存在的文件，不合并多个文件。sql-x 只读取 SQL_X_CONFIG 指定配置路径，不通过
-  环境变量提供连接参数。其他驱动库或运行环境可能读取自身环境变量，例如 Oracle
-  官方驱动的 ORACLE_GO_*。
+  存在的文件，不合并多个文件。sql-x 只通过 SQL_X_CONFIG 环境变量指定配置文件
+  路径，不通过环境变量提供连接参数。其他驱动库或运行环境可能读取自身环境变量，
+  例如 Oracle 官方驱动的 ORACLE_GO_*。
 
   优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
   显式 --driver 与自动选中的连接驱动不同时，会忽略该连接并使用临时连接。
-  字符串选项传空字符串，或把端口、连接超时设为 0，可清除从配置继承的值。
+  --host、--user、--password、--database、--path、--tls-mode、--tls-ca 传空
+  字符串，或 --port、--connect-timeout 传 0，可清除从配置继承的值。
 
 示例：
   sql-x report.sql --connection prod --format csv

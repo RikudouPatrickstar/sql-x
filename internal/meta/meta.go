@@ -95,7 +95,7 @@ var commands = []Command{
 		Name:    "pager",
 		Usage:   `\pager [auto|on|off]`,
 		Summary: "查看或切换交互模式的分页查看器",
-		Details: "auto 与 on 在终端交互模式下启用内置全屏查看器，已读完且能完整显示的小结果直接输出。off 或启动参数 --no-pager 始终直接输出到终端。切换只影响本次交互会话。",
+		Details: "auto 与 on 在终端交互模式下启用内置全屏查看器，已读完且能完整显示的小结果直接输出。off 直接输出到终端；使用 --no-pager 启动时初始为 off。切换只影响本次交互会话。",
 	},
 }
 

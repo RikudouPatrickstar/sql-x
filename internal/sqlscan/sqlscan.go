@@ -689,7 +689,7 @@ func allowWriteDenied(detail string) error {
 // transactionDenied 构造事务控制语句的拒绝错误。sql-x 不支持显式事务，
 // 因此不提示 --allow-write。
 func transactionDenied(name string) error {
-	return fmt.Errorf("不支持事务控制语句（%s），sql-x 每条语句自动提交", name)
+	return fmt.Errorf("默认不支持事务控制语句（%s），sql-x 每条语句自动提交", name)
 }
 
 func checkReadOnlyStatement(statement []token, opts ReadOnlyOptions) error {
@@ -715,12 +715,12 @@ func checkReadOnlyStatement(statement []token, opts ReadOnlyOptions) error {
 		return checkPragma(statement)
 	case "USE":
 		if opts.Interactive {
-			return fmt.Errorf("USE 不受支持，请使用 \\use <数据库名> 切换数据库")
+			return fmt.Errorf("USE 不受支持，请使用 \\use <数据库|路径> 切换目标")
 		}
 		return fmt.Errorf("USE 不受支持，请使用 --database 指定数据库")
 	case "ALTER":
 		if len(statement) > 1 && isWord(statement[1]) && statement[1].value == "SESSION" {
-			return allowWriteDenied("ALTER SESSION 不受支持")
+			return allowWriteDenied("ALTER SESSION 默认不允许")
 		}
 		return writeDenied("检测到写操作（ALTER）")
 	case "COPY":
@@ -744,17 +744,17 @@ func checkReadOnlyStatement(statement []token, opts ReadOnlyOptions) error {
 	case "ATTACH":
 		return allowWriteDenied("ATTACH 会打开或创建附加数据库文件")
 	case "DBCC":
-		return allowWriteDenied("DBCC 不受支持")
+		return allowWriteDenied("DBCC 默认不允许")
 	}
 
 	if _, ok := transactionKeywords[first]; ok {
 		return transactionDenied(first)
 	}
 	if _, ok := sessionUtilityKeywords[first]; ok {
-		return allowWriteDenied(fmt.Sprintf("%s 不受支持", first))
+		return allowWriteDenied(fmt.Sprintf("%s 默认不允许", first))
 	}
 	if _, ok := readOnlyDiagnosticKeywords[first]; ok {
-		return allowWriteDenied(fmt.Sprintf("%s 不受支持", first))
+		return allowWriteDenied(fmt.Sprintf("%s 默认不允许", first))
 	}
 	if _, ok := firstWriteKeywords[first]; ok {
 		return writeDenied(fmt.Sprintf("检测到写操作（%s）", first))
@@ -768,7 +768,7 @@ func checkSet(statement []token) error {
 	if scope := setServerScope(statement); scope != "" {
 		return writeDenied(fmt.Sprintf("检测到写操作（SET %s）", scope))
 	}
-	return allowWriteDenied("SET 不受支持")
+	return allowWriteDenied("SET 默认不允许")
 }
 
 // setServerScope 返回 SET 后的服务器作用域关键字。只检查作用域位置，
@@ -880,7 +880,7 @@ func checkPragma(statement []token) error {
 			return writeDenied(fmt.Sprintf("检测到写操作（PRAGMA %s）", name))
 		}
 		if _, connection := connectionPragmas[name]; connection {
-			return allowWriteDenied("PRAGMA 赋值不受支持")
+			return allowWriteDenied("PRAGMA 赋值默认不允许")
 		}
 		return allowWriteDenied(fmt.Sprintf("无法确认 PRAGMA %s 是否只读", name))
 	}

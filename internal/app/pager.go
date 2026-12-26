@@ -32,7 +32,7 @@ func stdoutIsTerminal(stdout io.Writer) bool {
 }
 
 // pagerEnabled 判断当前会话是否应使用全屏查看器。auto 与 on 都要求标准输入
-// 输出都是终端。off（包括 --no-pager）始终禁用。
+// 输出都是终端。off 始终禁用；--no-pager 只把启动时的初始模式设为 off。
 func (s *interactiveSession) pagerEnabled() bool {
 	if s.pagerMode == pagerOff {
 		return false

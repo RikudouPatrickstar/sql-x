@@ -17,8 +17,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// EnvConfig 是指定配置文件路径的环境变量。sql-x 只读取这一个环境变量，
-// 数据库连接参数不通过环境变量提供。
+// EnvConfig 是指定配置文件路径的环境变量。sql-x 的连接配置只读取
+// SQL_X_CONFIG，数据库连接参数不通过环境变量提供。
 const EnvConfig = "SQL_X_CONFIG"
 
 const (
@@ -102,8 +102,9 @@ func Candidates(exePath, homeDir, goos string) []string {
 // Resolve 根据命令行覆盖、SQL_X_CONFIG 环境变量和自动候选路径解析最终设置。
 // getenv 为 nil 时使用 os.Getenv，便于测试注入环境变量。
 //
-// 配置文件查找顺序：--config 或 SQL_X_CONFIG 指定的文件优先；两者均未指定时，
-// 按 autoCandidates 顺序加载第一个存在的文件，不合并多个文件。
+// 配置文件查找顺序：--no-config 时跳过全部查找；否则 --config 或 SQL_X_CONFIG
+// 指定的文件优先，两者均未指定时按 autoCandidates 顺序加载第一个存在的文件，
+// 不合并多个文件。
 func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []string) (*Settings, error) {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -187,7 +188,7 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 		}
 		if cliDriverSet && selected != nil && selected.Driver != nil && *selected.Driver != cliDriver {
 			return nil, fmt.Errorf(
-				"连接 %q 使用驱动 %s，与 --driver %s 冲突。请省略 --connection 创建临时连接，或使用 --no-config",
+				"连接 %q 使用驱动 %s，与 --driver %s 冲突。请省略 --connection 创建临时连接；也可使用 --no-config 忽略配置文件",
 				name, *selected.Driver, cliDriver,
 			)
 		}

@@ -332,25 +332,25 @@ func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 			name:        "交互模式 USE 提示元命令",
 			sql:         "USE appdb",
 			interactive: true,
-			want:        []string{"USE 不受支持", `\use <数据库名>`},
+			want:        []string{"USE 不受支持", `\use <数据库|路径>`},
 			forbid:      []string{"--allow-write", "写操作", "--database"},
 		},
 		{
 			name:   "ALTER SESSION 不提示写操作",
 			sql:    "ALTER SESSION SET CURRENT_SCHEMA = app",
-			want:   []string{"ALTER SESSION 不受支持", "--allow-write"},
+			want:   []string{"ALTER SESSION 默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "普通 SET 简短提示",
 			sql:    "SET NAMES utf8mb4",
-			want:   []string{"SET 不受支持", "--allow-write"},
+			want:   []string{"SET 默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "MySQL 用户变量名不误判为 GLOBAL",
 			sql:    "SET @global = 1",
-			want:   []string{"SET 不受支持", "--allow-write"},
+			want:   []string{"SET 默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作", "GLOBAL"},
 		},
 		{
@@ -362,13 +362,13 @@ func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 		{
 			name:   "连接级 PRAGMA 赋值简短提示",
 			sql:    "PRAGMA foreign_keys = ON",
-			want:   []string{"PRAGMA 赋值不受支持", "--allow-write"},
+			want:   []string{"PRAGMA 赋值默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "连接级 PRAGMA 括号赋值同样提示",
 			sql:    "PRAGMA busy_timeout(5000)",
-			want:   []string{"PRAGMA 赋值不受支持", "--allow-write"},
+			want:   []string{"PRAGMA 赋值默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
@@ -386,25 +386,25 @@ func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 		{
 			name:   "CHECK TABLE 简短提示",
 			sql:    "CHECK TABLE users",
-			want:   []string{"CHECK 不受支持", "--allow-write"},
+			want:   []string{"CHECK 默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "CHECKSUM TABLE 简短提示",
 			sql:    "CHECKSUM TABLE users",
-			want:   []string{"CHECKSUM 不受支持", "--allow-write"},
+			want:   []string{"CHECKSUM 默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "DBCC 简短提示",
 			sql:    "DBCC CHECKDB",
-			want:   []string{"DBCC 不受支持", "--allow-write"},
+			want:   []string{"DBCC 默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "会话级锁语句简短提示",
 			sql:    "LOCK TABLES users WRITE",
-			want:   []string{"LOCK 不受支持", "--allow-write"},
+			want:   []string{"LOCK 默认不允许", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{

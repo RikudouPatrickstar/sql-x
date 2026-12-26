@@ -68,7 +68,7 @@ func run(
 		}
 	}
 	if interactive && opts.OutputSet {
-		fmt.Fprint(stderr, "错误：交互模式不支持 --output，查询结果会直接输出到屏幕\n使用 sql-x --help 查看用法。\n")
+		fmt.Fprint(stderr, "错误：交互模式不支持 --output，结果固定使用 table 格式\n使用 sql-x --help 查看用法。\n")
 		return ExitUsage
 	}
 	if interactive && opts.MaxRowsSet {
@@ -90,7 +90,7 @@ func run(
 		return ExitUsage
 	}
 	if !interactive && plan.Format == output.FormatTable && !stdoutTTY {
-		fmt.Fprint(stderr, "错误：table 格式仅用于终端展示，当前标准输出不是终端，请使用 --format csv、tsv、json、jsonl 或 markdown\n使用 sql-x --help 查看用法。\n")
+		fmt.Fprint(stderr, "错误：table 格式仅用于终端展示，当前标准输出不是终端，请使用 --format csv、tsv、json、jsonl（别名 ndjson）或 markdown\n使用 sql-x --help 查看用法。\n")
 		return ExitUsage
 	}
 	if interactive {

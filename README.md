@@ -8,7 +8,7 @@
 - 支持 `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle` 六种驱动。
 - SQL 可来自文件、标准输入（`-`）、`-e/--execute`，或通过 `-i/--interactive` 进入交互式会话（未提供 SQL 且标准输入是终端时自动进入）。
 - 默认只读，`INSERT`、`UPDATE`、`DELETE`、DDL 等写操作必须显式传入 `--allow-write`。
-- 终端和交互模式显示 `table` 表格，导出支持 `csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）和 `markdown`。非交互导出逐行流式输出，可用 `--max-rows` 限制行数。
+- 终端默认显示 `table` 表格，交互模式固定使用 `table`；导出支持 `csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）和 `markdown`。非交互导出逐行流式输出，可用 `--max-rows` 限制行数。
 - 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
 - YAML 配置支持多个命名连接。配置文件路径可由 `SQL_X_CONFIG` 指定。
 
@@ -66,7 +66,7 @@ SQLite 的 `path` 除 `:memory:` 外必须是已存在的数据库文件，不�
 
 ## 常用参数组合
 
-本节用 `prod` 表示配置文件中的网络数据库连接名，`local` 表示 SQLite 连接名，实际使用时替换为自己的连接名。没有配置文件时可以用 `--no-config` 和连接参数直接连接，例如：
+本节用 `prod` 表示配置文件中的网络数据库连接名，实际使用时替换为自己的连接名。需要忽略配置文件和 `SQL_X_CONFIG`、只使用命令行连接选项和内置默认值时，可以加 `--no-config`，例如：
 
 ```bash
 sql-x -e "SELECT 1 AS n" --no-config --driver sqlite --path :memory:
@@ -154,24 +154,39 @@ printf 'SELECT 1;\n\\quit\n' | sql-x -i --connection prod
 sql-x -i --no-pager --connection prod
 ```
 
-交互模式中切换数据库使用 `\use`，切换命名连接使用 `\connect`，不支持启动参数 `USE`。
+交互模式中切换数据库使用 `\use`，切换命名连接使用 `\connect`。SQL 语句 `USE` 不受支持，非交互模式请使用 `--database` 或选择对应连接。
 
 ### 常见错误组合
+
+**输入来源**
 
 - `sql-x query.sql -e "SELECT 1"`：SQL 文件和 `-e` 只能提供一个。
 - `sql-x -e "SELECT 1" -i`：`-e` 和 `-i` 不能同时使用。
 - `cat query.sql | sql-x`：非终端输入没有指定 SQL 来源，需要写成 `sql-x -`。
-- `sql-x --no-config --connection prod -e "SELECT 1"`：两个选项互斥。
-- `sql-x --connection prod --driver sqlite --path :memory: -e "SELECT 1"`：`prod` 的驱动与 `--driver sqlite` 冲突。
+
+**输出与格式**
+
 - `sql-x -e "SELECT 1" --format table | cat`：非终端不能使用 `table`。
 - `sql-x -e "SELECT 1" --format table --output out.txt`：`table` 不能与 `--output` 同时使用。
-- `sql-x -i --format csv --connection prod`：交互模式只支持 `table`。
-- `sql-x -i --output out.txt --connection prod`：交互模式不支持 `--output`。
-- `sql-x -i --max-rows 10 --connection prod`：交互模式不支持 `--max-rows`。
+- `sql-x -e "SELECT 1" --format table --output -`：`table` 同样不能与 `--output -` 同时使用。
 - `sql-x -e "SELECT 1" --format json --no-header`：`--no-header` 只适用于 CSV 和 TSV。
 - `sql-x -e "SELECT 1" --no-header`：终端默认使用 `table`，需要显式指定 `--format csv --no-header`。
 - `sql-x -e "SELECT 1" --max-rows 0`：`--max-rows` 必须为正整数。
+
+**连接与配置**
+
+- `sql-x --no-config --connection prod -e "SELECT 1"`：两个选项互斥。
+- `sql-x --connection prod --driver sqlite --path :memory: -e "SELECT 1"`：`prod` 的驱动与 `--driver sqlite` 冲突。
 - `sql-x -e "SELECT 1" --connect-timeout 15`：连接超时必须带单位，如 `15s`。
+
+**交互模式**
+
+- `sql-x -i --format csv --connection prod`：交互模式只支持 `table`。
+- `sql-x -i --output out.txt --connection prod`：交互模式不支持 `--output`。
+- `sql-x -i --max-rows 10 --connection prod`：交互模式不支持 `--max-rows`。
+
+**只读与语句**
+
 - `sql-x -e "CREATE TABLE t (id INT)" --connection prod`：默认只读，写操作需要 `--allow-write`。
 - `sql-x -e "USE other_db" --connection prod`：非交互模式不支持 `USE`，请使用 `--database` 或选择对应连接。
 
@@ -286,9 +301,9 @@ YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误
 
 连接参数优先级：**命令行连接选项 > 选中的命名连接 > 内置默认值**。命令行选项可以只覆盖部分字段。
 
-- 显式指定 `--connection` 时，该连接的驱动必须与 `--driver` 一致，否则报错。
+- 显式指定 `--connection` 时，如果该连接配置了驱动，必须与 `--driver` 一致，否则报错。
 - 未指定 `--connection` 但指定了 `--driver` 时，自动选中的连接只有在其驱动与命令行驱动一致（或未配置驱动）时才作为合并基础。驱动不同、配置存在多个连接且无默认选择，或 `default_connection` 无效时，忽略配置连接并使用临时命令行连接。
-- 字符串选项显式传入空字符串，`--port` 或 `--connect-timeout` 显式传入 0，会清除从配置继承的值。清除后按默认值处理，必填项缺失时仍会报错。
+- `--host`、`--user`、`--password`、`--database`、`--path`、`--tls-mode`、`--tls-ca` 显式传入空字符串，或 `--port`、`--connect-timeout` 显式传入 0，会清除从配置继承的值。清除后按默认值处理，必填项缺失时仍会报错。
 
 ### TLS
 
@@ -317,14 +332,19 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 ## SQL 输入与只读限制
 
 - 输入必须是合法 UTF-8，开头的 UTF-8 BOM 会被忽略。
-- 词法扫描按目标数据库方言进行。`#` 行注释仅用于 MySQL 和 MariaDB，`--` 后需空白的要求仅用于 MySQL 和 MariaDB；块注释嵌套用于 PostgreSQL 和 SQL Server；MySQL 和 MariaDB 的 `/*! ... */`、`/*M! ... */` 可执行注释按代码处理；反斜杠转义用于 MySQL 和 MariaDB，PostgreSQL 仅 `E'...'` 使用反斜杠转义；PostgreSQL 支持 dollar-quoted 字符串，Oracle 支持 `q'...'` 引用，SQL Server 和 SQLite 支持方括号标识符。
+- 词法扫描按目标数据库方言进行：
+  - 注释：`#` 行注释仅用于 MySQL 和 MariaDB，`--` 后必须是空白的要求仅用于 MySQL 和 MariaDB；块注释嵌套用于 PostgreSQL 和 SQL Server。
+  - MySQL 和 MariaDB：`/*! ... */`、`/*M! ... */` 可执行注释按代码处理，字符串支持反斜杠转义。
+  - 其他方言：PostgreSQL 仅 `E'...'` 使用反斜杠转义并支持 dollar-quoted 字符串；Oracle 支持 `q'...'` 引用；SQL Server 和 SQLite 支持方括号标识符。
 - 末尾的空白、分号和注释会被移除。开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符等结构，不会误删其中的内容。
 - 单次执行（文件、`-e`、标准输入或交互模式一次提交）只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会被拒绝。非交互模式下这些校验在建立连接前完成。
-- 默认只允许只读查询：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。写语句在建立连接前被拒绝，并提示添加 `--allow-write`。
-- 不在白名单内的非写语句给出简短建议：
-  - `USE`：交互模式提示使用 `\use`，单次执行提示使用 `--database`。
-  - 事务控制语句提示 sql-x 每条语句自动提交；`SET`、`ALTER SESSION`、SQLite `PRAGMA` 赋值等提示可添加 `--allow-write` 执行。
-  - `COPY ... TO STDOUT` 提示改用 `SELECT` 导出；无法识别的语句提示检查拼写。
+- 默认只允许只读查询：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。写语句会被拒绝并提示添加 `--allow-write`；非交互模式在建立连接前检查，交互模式在每条语句执行前检查。
+- 不在白名单内的语句给出简短建议：
+  - `USE`：交互模式提示使用 `\use <数据库|路径>`，非交互模式提示使用 `--database`。
+  - 事务控制语句：提示 sql-x 默认不支持显式事务，每条语句自动提交。
+  - `SET`、`ALTER SESSION`、SQLite `PRAGMA` 赋值等：默认不允许，提示可添加 `--allow-write` 执行。
+  - `COPY ... TO STDOUT`：提示改用 `SELECT` 导出。
+  - 无法识别的语句：提示检查拼写。
 - `--allow-write` 允许写操作并跳过只读检查。SQL Server 的 DML 走执行路径，只报告受影响行数，不输出 `OUTPUT` 子句返回的行。
 - 只读检查基于词法分析，无法阻止查询调用的函数或存储过程产生副作用。它按各数据库默认 SQL 模式扫描，无法感知 MySQL 的 `ANSI_QUOTES`、`NO_BACKSLASH_ESCAPES` 或 PostgreSQL 的 `standard_conforming_strings` 等非默认会话设置。需要强隔离时应使用只读数据库账号。
 
@@ -361,7 +381,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
   - `\use` 只修改本次会话的有效目标，不改配置文件，也不改变 `--allow-write` 设置。
   - `\connect` 总是使用配置文件中的完整目标，并清除此前 `\use` 的临时覆盖。
 - `--allow-write` 作用于整个会话，切换连接不会放宽或收紧只读限制，每条 SQL 仍重新执行检查。`\tables`、`\describe` 等元命令不需要 `--allow-write`。
-- 查询类元命令的结果使用 `table` 格式写到标准输出。状态摘要、`\conninfo`、`\help`、`\pager` 及切换提示写到 stderr。`\pager` 只影响本次会话，不改变启动参数。
+- 查询类元命令的结果同样使用 `table` 格式；终端分页开启时进入查看器。状态摘要、`\conninfo`、`\help`、`\pager` 及切换提示写到 stderr。`\pager` 只影响本次会话，不改变启动参数。
 - 未知元命令会提示错误并继续，不会发送给数据库。以 `.` 开头的行不是元命令，仍按普通 SQL 输入处理。已识别的旧写法（如 `\q`、`\h`、`\l`、`\dt`）会报告“未知元命令”，并提示对应的完整命令。
 - 交互会话会复用当前连接。在 SQLite `:memory:` 中建表后，后续语句可以继续访问同一内存数据库。`\use` 切换到另一个 SQLite 文件时只打开已存在的文件（`:memory:` 除外），不会因路径拼错创建空库。
 - 单条语句的语法/执行错误或只读限制错误只输出到 stderr，不退出会话。正常退出（`\quit` 或 EOF）返回退出码 `0`，即使会话中出现过单条语句错误。
@@ -370,9 +390,9 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
   - 表格固定表头，`↑/↓`、`PgUp/PgDn`/空格、`Home`/`End`、`G`（读完全部并跳到末尾）、`←/→`（按整列横向滚动）控制浏览，`q`/`Esc`/`Ctrl+C` 退出。
   - 全屏查看器按需流式读取结果：只在向下浏览接近已加载末尾时继续向游标要行，提前退出会取消查询并等待游标关闭。已读行超过内存上限（默认 1000 行）后写入临时文件，退出时删除。因此浏览大结果时查询、游标和临时磁盘空间会持续存在，直到退出或读完。
   - 表格列宽在首屏出现前用表头和前 100 行采样确定，每列最大 60 个显示宽度单位，后续超宽单元格截断并显示 `…`。表头和所有数据行共用同一份列宽和横向偏移，始终严格对齐。读完并显示最后一行时在下方显示底边框。
-  - 状态栏在未读完时显示“至少 N 行”，读到末尾才显示“共 N 行”。中途出错时保留已读行并在状态栏提示，退出后再把完整错误写到 stderr。
+  - 状态栏在未读完时显示“至少 N 行”，按 `G` 读取全部时显示“正在读取全部结果… 已读 N 行”，读到末尾才显示“共 N 行”。中途出错时保留已读行并在状态栏提示，退出后再把完整错误写到 stderr。
   - 采样阶段已经读完且能在当前终端内完整显示的小结果会直接按普通表格输出，不进入全屏查看器。完整的表格包含底部边框。
-  - `--no-pager` 禁用分页，`\pager auto|on|off` 在会话中切换。非终端或关闭分页时仍走原来的完整输出路径，输出字节不变。
+  - `--no-pager` 让分页模式初始为 `off`，会话中可用 `\pager auto|on|off` 切换。标准输入或标准输出不是终端，或分页模式为 `off` 时，直接输出完整 `table` 表格，不进入查看器。
 - 输入阶段按 `Ctrl+C` 清空当前已输入的多行内容并回到主提示符。查询或元命令执行期间按 `Ctrl+C` 取消当前操作：查询取消后打印 `查询已取消`，元命令取消后打印 `操作已取消`，随后返回提示符，不退出会话。取消依赖各数据库驱动对上下文取消的支持。如果驱动不响应取消，可能需要等待操作自然结束。
 - 终端下使用行编辑和历史记录，默认历史文件为 `~/.sql-x_history`。无法确定用户主目录时禁用历史。`Ctrl+D` 在输入行为空时退出会话。
 
@@ -380,17 +400,17 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 
 | 输出选项 | 结果 |
 | --- | --- |
-| 无 | 标准输出是终端时用 `table`，否则用 `csv` |
-| `--format FORMAT` | 指定格式输出到标准输出，`table` 仅允许在终端使用 |
+| 无 | 非交互模式且未指定 `--format`/`--output` 时，标准输出是终端用 `table`，否则用 `csv` |
+| `--format FORMAT` | 指定格式输出到标准输出，`table` 仅允许在终端使用（交互模式只能使用 `table`） |
 | `--output FILE` | 省略 `--format` 时按 `csv` 写入文件 |
 | `--format FORMAT --output FILE` | 指定格式写入文件，不能使用 `table` |
 | `--output -` | 写入标准输出，省略 `--format` 时同样按 `csv` 输出 |
 | `--no-header` | 仅 `csv` 和 `tsv` 可用，省略表头行 |
 | `--max-rows N` | 最多输出 N 行，达到上限时在状态摘要中提示结果可能被截断 |
 
-- `table` 只用于终端展示，不能写入文件。交互模式固定使用 `table` 格式，禁止 `--output` 和 `--max-rows`，结果直接写到标准输出。
-- 非交互模式下 `csv`、`tsv`、`json`、`jsonl` 和 `markdown` 按游标逐行写出，内存占用与结果行数无关。`table` 需要先计算列宽，会收集完整结果后再输出。
-- `--output FILE` 会先写入同目录临时文件，全部成功后再替换目标文件，中途失败时保留原文件并清理临时文件。
+- `table` 只用于终端展示，不能与 `--output` 同时使用（包括 `--output -`）。交互模式固定使用 `table` 格式，禁止 `--output` 和 `--max-rows`，结果直接写到标准输出。
+- 非交互模式下 `csv`、`tsv`、`json`、`jsonl` 和 `markdown` 按游标逐行写出，sql-x 不额外缓存全部结果。`table` 需要先计算列宽，会收集完整结果后再输出。
+- `--output FILE` 会先写入同目录临时文件，全部成功后再替换目标文件，中途失败会清理临时文件；非 Windows 平台会保留原文件，Windows 替换阶段极端失败时旧文件可能无法保留。
 - `--max-rows` 达到上限后会再读取一行判断是否截断，摘要显示 `返回前 N 行（已达到 --max-rows 上限）`。结果恰好为 N 行时仍显示 `返回 N 行`。
 - 中途发生数据库读取错误或写入错误时，标准输出可能已有部分内容，`json` 等格式可能不是完整文档。文件输出不会提交未完成的内容。
 - 成功执行后的状态摘要写入 stderr，例如 `返回 2 行`、`执行成功，影响 3 行`、`执行成功`。
@@ -415,7 +435,7 @@ go vet ./...
 go test ./...
 ```
 
-默认测试不依赖外部服务，覆盖按方言扫描 SQL 与只读检查、流式输出与 `--max-rows`、输出文件原子替换、交互输入会话与查询取消、全屏分页查看器（按键滚动、固定表头、表格底边框、横向对齐、小结果直出、按需读取与提前退出取消）、临时文件缓存、列宽截断、游标提前关闭、YAML 配置与查找、命令行解析、输出格式、SQLite 端到端与交互复用流程、各驱动连接配置、标准 TLS 证书链握手以及 Oracle 临时 wallet 配置。CI 流水线在推送 `v*` 标签或手动触发时运行格式检查、`go vet` 和这些测试，并交叉编译全部发布平台。
+默认测试不依赖外部服务，覆盖按方言扫描 SQL 与只读检查、流式输出与 `--max-rows`、输出文件替换、游标提前关闭、YAML 配置与查找、命令行解析、输出格式、SQLite 端到端与交互复用，以及各驱动连接配置、标准 TLS 证书链握手和 Oracle 临时 wallet 配置。交互相关测试还覆盖输入会话与查询取消，以及全屏分页查看器的按键滚动、固定表头、表格底边框、横向对齐、小结果直出、按需读取、临时文件缓存、列宽截断和提前退出取消等。CI 流水线在推送 `v*` 标签或手动触发时运行格式检查、`go vet` 和这些测试，并交叉编译全部发布平台。
 
 如需验证真实网络数据库，可运行：
 
