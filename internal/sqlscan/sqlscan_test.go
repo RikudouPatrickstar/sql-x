@@ -108,6 +108,56 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+func TestIsComplete(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		want bool
+	}{
+		{"空输入", "", false},
+		{"只有空白和注释", "  -- 注释\n/* 块注释 */\n", false},
+		{"普通分号结束", "SELECT 1;", true},
+		{"分号后带空白", "SELECT 1;  \n", true},
+		{"分号后带行注释", "SELECT 1; -- 注释\n", true},
+		{"分号后带已闭合块注释", "SELECT 1; /* 注释 */\n", true},
+		{"缺少分号", "SELECT 1", false},
+		{"多行未结束", "SELECT *\nFROM users\nWHERE id = 1", false},
+		{"多行分号结束", "SELECT *\nFROM users\nWHERE id = 1;", true},
+		{"末尾注释后的分号", "SELECT 1 -- 注释\n;", true},
+		{"字符串内分号不算结束", "SELECT ';' AS value", false},
+		{"字符串闭合后分号", "SELECT ';' AS value;", true},
+		{"未闭合单引号", "SELECT 'abc;", false},
+		{"未闭合双引号", "SELECT \"abc;", false},
+		{"未闭合反引号", "SELECT `abc;", false},
+		{"未闭合方括号", "SELECT [abc;", false},
+		{"双写引号转义", "SELECT 'it''s; fine';", true},
+		{"反斜杠转义", `SELECT 'it\'s; ok';`, true},
+		{"PostgreSQL 标准字符串末尾反斜杠", `SELECT 'C:\' AS path;`, true},
+		{"dollar quote 内分号", "SELECT $$a;b$$", false},
+		{"dollar quote 闭合后分号", "SELECT $$a;b$$;", true},
+		{"带标签 dollar quote", "DO $body$ BEGIN PERFORM 1; END; $body$;", true},
+		{"未闭合 dollar quote", "DO $body$ BEGIN PERFORM 1; END;", false},
+		{"占位符不是 dollar quote", "SELECT $1;", true},
+		{"未闭合块注释", "SELECT 1; /* 注释", false},
+		{"未闭合嵌套块注释", "SELECT 1; /* 外层 /* 内层 */ 仍打开", false},
+		{"嵌套块注释闭合", "SELECT 1 /* 外层 /* 内层 */ 仍在注释中 */;", true},
+		{"多条语句以分号结束", "SELECT 1; SELECT 2;", true},
+		{"多条语句最后一条未结束", "SELECT 1; SELECT 2", false},
+		{"开头 BOM", "\uFEFFSELECT 1;", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsComplete(tt.sql); got != tt.want {
+				t.Fatalf("IsComplete(%q) = %v，期望 %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeRejectsInvalidInput(t *testing.T) {
 	t.Parallel()
 

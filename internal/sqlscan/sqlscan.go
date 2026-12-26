@@ -92,6 +92,73 @@ func Normalize(raw string) (string, error) {
 	return normalized, nil
 }
 
+// IsComplete 判断交互输入缓冲是否已经构成一条以分号结束的完整语句。
+// 扫描过程会识别字符串字面量、带引号标识符、方括号标识符、dollar-quoted
+// 字符串以及行注释和嵌套块注释；如果存在未闭合的引号、方括号、dollar-quote
+// 或块注释，则视为尚未输入完成。末尾的空白和注释不影响判断。
+func IsComplete(raw string) bool {
+	text := strings.TrimPrefix(raw, "\uFEFF")
+	bytes := []byte(text)
+	length := len(bytes)
+	lastCodeWasSemicolon := false
+
+	for i := 0; i < length; {
+		b := bytes[i]
+		if isASCIIWhitespace(b) {
+			i++
+			continue
+		}
+		if b == '-' && i+1 < length && bytes[i+1] == '-' {
+			i = skipLineComment(bytes, i)
+			continue
+		}
+		if b == '#' {
+			i = skipLineComment(bytes, i)
+			continue
+		}
+		if b == '/' && i+1 < length && bytes[i+1] == '*' {
+			end, closed := scanBlockComment(bytes, i)
+			if !closed {
+				return false
+			}
+			i = end
+			continue
+		}
+		if b == '\'' || b == '"' || b == '`' {
+			if !quotedClosed(bytes, i, b) {
+				return false
+			}
+			i = skipQuoted(bytes, i, b)
+			lastCodeWasSemicolon = false
+			continue
+		}
+		if b == '[' {
+			end, closed := scanBracketed(bytes, i)
+			if !closed {
+				return false
+			}
+			i = end
+			lastCodeWasSemicolon = false
+			continue
+		}
+		if b == '$' {
+			if end, recognized, closed := scanDollarQuoted(bytes, i); recognized {
+				if !closed {
+					return false
+				}
+				i = end
+				lastCodeWasSemicolon = false
+				continue
+			}
+		}
+
+		lastCodeWasSemicolon = b == ';'
+		i++
+	}
+
+	return lastCodeWasSemicolon
+}
+
 // EnsureReadOnly 检查语句是否属于允许的只读查询。写语句和无法识别的语句
 // 会返回带有 --allow-write 提示的错误。
 func EnsureReadOnly(sql string) error {
@@ -267,7 +334,7 @@ func lexTokens(sql string) []token {
 			continue
 		}
 		if b == '$' {
-			if end, ok := skipDollarQuoted(bytes, i); ok {
+			if end, ok, _ := scanDollarQuoted(bytes, i); ok {
 				i = end
 				continue
 			}
@@ -449,7 +516,7 @@ func trailingCodeEnd(sql string) (int, bool) {
 			continue
 		}
 		if b == '$' {
-			if end, ok := skipDollarQuoted(bytes, i); ok {
+			if end, ok, _ := scanDollarQuoted(bytes, i); ok {
 				i = end
 				last = i
 				continue
@@ -475,7 +542,8 @@ func skipLineComment(bytes []byte, start int) int {
 	return i
 }
 
-func skipBlockComment(bytes []byte, start int) int {
+// scanBlockComment 跳过嵌套块注释。第二个返回值表示注释是否正常闭合。
+func scanBlockComment(bytes []byte, start int) (int, bool) {
 	// start 指向 "/*" 中的 '/'。
 	i := start + 2
 	depth := 1
@@ -488,13 +556,18 @@ func skipBlockComment(bytes []byte, start int) int {
 			depth--
 			i += 2
 			if depth == 0 {
-				return i
+				return i, true
 			}
 		default:
 			i++
 		}
 	}
-	return i
+	return i, false
+}
+
+func skipBlockComment(bytes []byte, start int) int {
+	end, _ := scanBlockComment(bytes, start)
+	return end
 }
 
 // skipQuoted 跳过从 start（指向起始引号）开始的字符串字面量或带引号标识符。
@@ -509,6 +582,16 @@ func skipQuoted(bytes []byte, start int, quote byte) int {
 		return end
 	}
 	return len(bytes)
+}
+
+// quotedClosed 判断从 start 开始的引号内容是否能够闭合，兼容双写引号和
+// 反斜杠转义两种写法。
+func quotedClosed(bytes []byte, start int, quote byte) bool {
+	if _, ok := scanQuoted(bytes, start, quote, true); ok {
+		return true
+	}
+	_, ok := scanQuoted(bytes, start, quote, false)
+	return ok
 }
 
 func scanQuoted(bytes []byte, start int, quote byte, backslashEscapes bool) (int, bool) {
@@ -534,8 +617,9 @@ func scanQuoted(bytes []byte, start int, quote byte, backslashEscapes bool) (int
 	return len(bytes), false
 }
 
-// skipBracketed 跳过 SQL Server 风格的 [方括号标识符]。
-func skipBracketed(bytes []byte, start int) int {
+// scanBracketed 跳过 SQL Server 风格的 [方括号标识符]。第二个返回值表示
+// 方括号标识符是否正常闭合。
+func scanBracketed(bytes []byte, start int) (int, bool) {
 	i := start + 1
 	for i < len(bytes) {
 		if bytes[i] == ']' {
@@ -543,17 +627,23 @@ func skipBracketed(bytes []byte, start int) int {
 				i += 2
 				continue
 			}
-			return i + 1
+			return i + 1, true
 		}
 		i++
 	}
-	return len(bytes)
+	return len(bytes), false
 }
 
-// skipDollarQuoted 识别 PostgreSQL 的 dollar-quoted 字符串（$$...$$ 或
-// $tag$...$tag$）。第二个返回值表示 start 处是否确实是一个 dollar-quote；
-// 未闭合时把剩余输入整体视为同一个 token。类似 $1 的占位符不会被识别。
-func skipDollarQuoted(bytes []byte, start int) (int, bool) {
+func skipBracketed(bytes []byte, start int) int {
+	end, _ := scanBracketed(bytes, start)
+	return end
+}
+
+// scanDollarQuoted 识别 PostgreSQL 的 dollar-quoted 字符串（$$...$$ 或
+// $tag$...$tag$）。第二个返回值表示 start 处是否确实是一个 dollar-quote，
+// 第三个返回值表示该字符串是否闭合；未闭合时把剩余输入整体视为同一个
+// token。类似 $1 的占位符不会被识别。
+func scanDollarQuoted(bytes []byte, start int) (int, bool, bool) {
 	tagEnd := start + 1
 	if tagEnd < len(bytes) && (isASCIIAlpha(bytes[tagEnd]) || bytes[tagEnd] == '_') {
 		tagEnd++
@@ -562,17 +652,17 @@ func skipDollarQuoted(bytes []byte, start int) (int, bool) {
 		}
 	}
 	if tagEnd >= len(bytes) || bytes[tagEnd] != '$' {
-		return 0, false
+		return 0, false, false
 	}
 
 	delimiter := bytes[start : tagEnd+1]
 	bodyStart := tagEnd + 1
 	for i := bodyStart; i+len(delimiter) <= len(bytes); i++ {
 		if string(bytes[i:i+len(delimiter)]) == string(delimiter) {
-			return i + len(delimiter), true
+			return i + len(delimiter), true, true
 		}
 	}
-	return len(bytes), true
+	return len(bytes), true, false
 }
 
 func isASCIIWhitespace(b byte) bool {
