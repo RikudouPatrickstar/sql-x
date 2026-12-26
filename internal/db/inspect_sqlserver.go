@@ -50,7 +50,7 @@ func (c *sqlServerConnection) Schemas(ctx context.Context) ([]SchemaInfo, error)
 func (c *sqlServerConnection) CurrentSchema(ctx context.Context) (string, error) {
 	schema, err := queryScalarText(ctx, c.db, "SELECT SCHEMA_NAME()")
 	if err != nil {
-		return "", finishInspectionError("查询 SQL Server 当前 schema", err)
+		return "", finishInspectionError("查询 SQL Server 当前架构", err)
 	}
 	return schema, nil
 }

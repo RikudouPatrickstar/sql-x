@@ -35,7 +35,7 @@ func (c *oracleConnection) CurrentSchema(ctx context.Context) (string, error) {
 	schema, err := queryScalarText(ctx, c.db,
 		"SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL")
 	if err != nil {
-		return "", finishInspectionError("查询 Oracle 当前 schema", err)
+		return "", finishInspectionError("查询 Oracle 当前方案", err)
 	}
 	return schema, nil
 }

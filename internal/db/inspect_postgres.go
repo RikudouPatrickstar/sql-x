@@ -50,7 +50,7 @@ func (c *postgresConnection) Schemas(ctx context.Context) ([]SchemaInfo, error) 
 func (c *postgresConnection) CurrentSchema(ctx context.Context) (string, error) {
 	schema, err := queryScalarText(ctx, c.db, "SELECT current_schema()")
 	if err != nil {
-		return "", finishInspectionError("查询 PostgreSQL 当前 schema", err)
+		return "", finishInspectionError("查询 PostgreSQL 当前模式", err)
 	}
 	return schema, nil
 }

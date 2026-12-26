@@ -230,7 +230,7 @@ func TestTypeCoverage(t *testing.T) {
 				requireVisibleOutputMarkers(t, stdout)
 			})
 
-			// 交互模式下的连接信息，支持当前 schema 的驱动应显示非空值。
+			// 交互模式下的连接信息，支持独立 schema 的驱动应显示对应原生称呼。
 			t.Run("conninfo", func(t *testing.T) {
 				code, stdout, stderr := runTypeCoverageCLIWithInput(t,
 					"\\conninfo\n\\quit\n", "--config", configPath, "-i")
@@ -245,18 +245,29 @@ func TestTypeCoverage(t *testing.T) {
 						t.Errorf("conninfo 缺少 %q：%q", want, stderr)
 					}
 				}
+				schemaLabel := map[string]string{
+					"postgres":  "模式",
+					"sqlserver": "架构",
+					"oracle":    "方案",
+				}[target.name]
 				currentSchema := ""
-				for _, line := range strings.Split(stderr, "\n") {
-					if strings.HasPrefix(line, "当前 schema：") {
-						currentSchema = strings.TrimPrefix(line, "当前 schema：")
+				if schemaLabel != "" {
+					prefix := schemaLabel + "："
+					for _, line := range strings.Split(stderr, "\n") {
+						if strings.HasPrefix(line, prefix) {
+							currentSchema = strings.TrimPrefix(line, prefix)
+						}
+					}
+					if currentSchema == "" {
+						t.Errorf("conninfo 应显示当前%s：%q", schemaLabel, stderr)
 					}
 				}
-				showSchema := target.name == "postgres" || target.name == "sqlserver" || target.name == "oracle"
-				if showSchema && currentSchema == "" {
-					t.Errorf("conninfo 应显示当前 schema：%q", stderr)
-				}
-				if !showSchema && currentSchema != "" {
-					t.Errorf("conninfo 不应显示当前 schema：%q", stderr)
+				if schemaLabel == "" {
+					for _, label := range []string{"模式：", "架构：", "方案：", "schema："} {
+						if strings.Contains(stderr, label) {
+							t.Errorf("conninfo 不应显示 %s：%q", label, stderr)
+						}
+					}
 				}
 			})
 

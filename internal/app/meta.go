@@ -140,7 +140,7 @@ func (s *interactiveSession) metaHelp(invocation meta.Invocation) error {
 	return nil
 }
 
-// metaConnInfo 把当前生效的连接信息写入 stderr，不包含密码。支持当前 schema
+// metaConnInfo 把当前生效的连接信息写入 stderr，不包含密码。支持独立 schema
 // 的驱动会实时查询会话状态，查询失败只输出警告，不影响其余信息。
 func (s *interactiveSession) metaConnInfo(ctx context.Context) error {
 	name := s.settings.ConnectionName
@@ -161,17 +161,31 @@ func (s *interactiveSession) metaConnInfo(ctx context.Context) error {
 	return nil
 }
 
-// printCurrentSchema 显示 PostgreSQL、SQL Server 和 Oracle 的当前 schema。
-// MySQL 的 schema 与数据库相同，SQLite 没有当前 schema，因此都不显示。
-func (s *interactiveSession) printCurrentSchema(ctx context.Context) {
-	switch s.settings.Driver {
-	case config.DriverPostgres, config.DriverSQLServer, config.DriverOracle:
+// currentSchemaLabel 返回驱动文档中对 schema 的原生中文称呼。
+// MySQL/MariaDB 的 schema 与数据库同名，SQLite 没有独立 schema，返回空字符串。
+func currentSchemaLabel(driver config.Driver) string {
+	switch driver {
+	case config.DriverPostgres:
+		return "模式"
+	case config.DriverSQLServer:
+		return "架构"
+	case config.DriverOracle:
+		return "方案"
 	default:
+		return ""
+	}
+}
+
+// printCurrentSchema 显示 PostgreSQL 模式、SQL Server 架构或 Oracle 方案。
+// 不支持独立 schema 的驱动不输出这一行。
+func (s *interactiveSession) printCurrentSchema(ctx context.Context) {
+	label := currentSchemaLabel(s.settings.Driver)
+	if label == "" {
 		return
 	}
 	inspector, err := s.inspector()
 	if err != nil {
-		fmt.Fprintf(s.stderr, "警告：查询当前 schema 失败：%v\n", err)
+		fmt.Fprintf(s.stderr, "警告：查询当前%s失败：%v\n", label, err)
 		return
 	}
 	schema, err := inspector.CurrentSchema(ctx)
@@ -180,7 +194,7 @@ func (s *interactiveSession) printCurrentSchema(ctx context.Context) {
 		return
 	}
 	if schema != "" {
-		fmt.Fprintf(s.stderr, "当前 schema：%s\n", schema)
+		fmt.Fprintf(s.stderr, "%s：%s\n", label, schema)
 	}
 }
 

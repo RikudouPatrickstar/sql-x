@@ -219,7 +219,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
   | --- | --- |
   | `\help [命令]` | 显示全部帮助或某个命令的详细说明 |
   | `\quit` | 退出交互模式 |
-  | `\conninfo` | 显示当前连接名、驱动、主机、端口、数据库或文件、用户，以及 PostgreSQL、SQL Server、Oracle 的当前 schema，不含密码 |
+  | `\conninfo` | 显示当前连接名、驱动、主机、端口、数据库或文件、用户，以及 PostgreSQL 模式、SQL Server 架构或 Oracle 方案，不含密码 |
   | `\connections` | 列出配置中的命名连接，结果列为 `name`、`current`、`target`，不含密码 |
   | `\connect <连接名>` | 切换到配置文件中的另一个命名连接 |
   | `\use <数据库\|路径>` | 在当前连接上切换数据库或 SQLite 文件，Oracle 的目标为服务名 |
@@ -235,7 +235,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
   - `\describe` 和 `\indexes` 的表名会把 `*` 和 `?` 按字面字符处理，不展开为通配符。
   - 查询表、视图、索引和列结构时，省略 schema 会排除各驱动的系统 schema，显式指定时可以查询系统 schema。匹配到多个同名表或视图时会要求显式指定 schema。
   - Oracle 的 `all_tab_columns.data_default` 是 LONG 类型，当前官方驱动读取时会产生协议错误，因此 Oracle 的 `\describe` 在 `default` 列显示 `NULL`。
-- `\conninfo` 在 PostgreSQL、SQL Server 和 Oracle 上实时查询当前 schema，在 MySQL、MariaDB 上不重复显示与数据库同名的 schema，SQLite 没有当前 schema，因此不显示。
+- `\conninfo` 按数据库原生称呼显示当前模式（PostgreSQL）、架构（SQL Server）或方案（Oracle）。MySQL、MariaDB 的 schema 与数据库同名，SQLite 没有独立 schema，均不显示这一行。
 - `\use` 和 `\connect` 都通过重新连接完成，成功建立新连接后才替换旧连接并更新提示符，失败时保留原连接。重连不会保留服务器端临时表、会话变量等会话状态。
   - `\use` 只修改本次会话的有效目标，不改配置文件，也不改变 `--allow-write` 或当前输出格式。
   - `\connect` 总是使用配置文件中的完整目标，并清除此前 `\use` 的临时覆盖。

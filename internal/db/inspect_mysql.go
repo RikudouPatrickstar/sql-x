@@ -46,7 +46,7 @@ func (c *mysqlConnection) Schemas(ctx context.Context) ([]SchemaInfo, error) {
 func (c *mysqlConnection) CurrentSchema(ctx context.Context) (string, error) {
 	schema, err := queryScalarText(ctx, c.db, "SELECT DATABASE()")
 	if err != nil {
-		return "", finishInspectionError("查询 MySQL 当前 schema", err)
+		return "", finishInspectionError("查询 MySQL 当前数据库", err)
 	}
 	return schema, nil
 }
