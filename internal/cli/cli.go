@@ -63,20 +63,20 @@ type Options struct {
 
 // HelpText 返回完整的命令行帮助文本。
 func HelpText() string {
-	return `sql-x 对数据库执行 SQL 文件、标准输入、命令行语句，或进入交互式输入输出。
+	return `sql-x 对数据库执行 SQL 或进入交互式会话，并把结果导出为表格、CSV、TSV、JSON、JSONL 或 Markdown。
 
 用法：
   sql-x [选项] <SQL_FILE>
   sql-x [选项] -e <SQL>
   sql-x [选项] -i
 
-输入（最多提供一个；都不提供且标准输入是终端时自动进入交互模式）：
+输入（三选一；都不提供且标准输入是终端时自动进入交互模式）：
   <SQL_FILE>                       SQL 文件路径；使用 - 从标准输入读取
   -e, --execute <SQL>              直接执行命令行指定的 SQL
   -i, --interactive                进入交互模式，逐条读取并执行 SQL
 
 交互模式：
-  输入以分号结束一条 SQL 语句，支持多行输入；EOF 时提交剩余内容并退出。
+  输入以分号结束一条 SQL 语句，支持多行输入。EOF 时会先提交剩余内容再退出。
   主提示符显示当前连接名或数据库名，例如 sql-x[local-postgres]>。
   \q、\quit、.quit、.exit 退出；\h、\?、.help 显示交互帮助。
   输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询执行期间 Ctrl+C 取消当前查询。
@@ -101,7 +101,7 @@ func HelpText() string {
       --connect-timeout <DURATION> 连接超时，如 10s、1m（默认 10s，范围 1s 到 1h）
 
 输出选项：
-  -f, --format <FORMAT>            table、csv、tsv、json、jsonl、markdown（默认 table；写入文件时默认 csv）
+  -f, --format <FORMAT>            table、csv、tsv、json、jsonl、markdown（默认 table；指定 --output 时默认 csv）
   -o, --output <FILE>              输出文件；使用 - 写入标准输出（交互模式不支持）
       --no-header                  省略 CSV 或 TSV 的表头行
 
@@ -112,8 +112,9 @@ func HelpText() string {
 配置文件：
   查找顺序为 --config、环境变量 SQL_X_CONFIG、可执行文件同级 sql-x.yaml、
   用户主目录 .sql-x.yaml、Unix 系统 /etc/sql-x/config.yaml。只加载第一个
-  存在的文件，不合并多个文件。sql-x 自身只读取 SQL_X_CONFIG，不通过环境变量
-  提供连接参数；Oracle 官方驱动可能读取其自身的 ORACLE_GO_* 环境变量。
+  存在的文件，不合并多个文件。sql-x 的连接配置只读取 SQL_X_CONFIG，不通过环境
+  变量提供连接参数。其他库或运行环境可能读取自身环境变量，例如 Oracle 官方驱动
+  的 ORACLE_GO_*。
 
   优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
 

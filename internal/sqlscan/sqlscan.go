@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const allowWriteHint = "如需执行任意语句，请添加 --allow-write"
+const allowWriteHint = "如需执行，请添加 --allow-write"
 
 // Read 根据路径读取 SQL。path 为 "-" 时从 stdin 读取，否则读取对应文件。
 // 返回值已经过去除 BOM、首尾空白、末尾分号与注释等规范化处理。
@@ -417,7 +417,7 @@ var mutatingPragmas = map[string]struct{}{
 
 func checkReadOnlyStatement(statement []token) error {
 	if len(statement) == 0 || !isWord(statement[0]) {
-		return fmt.Errorf("默认只允许执行查询语句，无法识别的语句；%s", allowWriteHint)
+		return fmt.Errorf("仅允许只读查询，无法识别的语句。%s", allowWriteHint)
 	}
 	first := statement[0].value
 
@@ -433,7 +433,7 @@ func checkReadOnlyStatement(statement []token) error {
 	case "PRAGMA":
 		return checkPragma(statement)
 	default:
-		return fmt.Errorf("默认只允许执行查询语句，检测到非查询语句（%s）；%s", first, allowWriteHint)
+		return fmt.Errorf("仅允许只读查询，检测到非查询语句（%s）。%s", first, allowWriteHint)
 	}
 }
 
@@ -447,7 +447,7 @@ func rejectWriteKeywords(statement []token, includeReplace bool) error {
 			write = true
 		}
 		if write {
-			return fmt.Errorf("默认只允许执行查询语句，检测到写操作（%s）；%s", tok.value, allowWriteHint)
+			return fmt.Errorf("仅允许只读查询，检测到写操作（%s）。%s", tok.value, allowWriteHint)
 		}
 	}
 	return nil
@@ -459,7 +459,7 @@ func checkPragma(statement []token) error {
 		nameIndex = 3
 	}
 	if nameIndex >= len(statement) || !isWord(statement[nameIndex]) {
-		return fmt.Errorf("默认只允许执行查询语句，无法识别的 PRAGMA；%s", allowWriteHint)
+		return fmt.Errorf("仅允许只读查询，无法识别的 PRAGMA。%s", allowWriteHint)
 	}
 	name := statement[nameIndex].value
 
@@ -476,7 +476,7 @@ func checkPragma(statement []token) error {
 	_, mutating := mutatingPragmas[name]
 	_, allowedArg := readOnlyArgPragmas[name]
 	if hasAssignment || mutating || (hasCall && !allowedArg) {
-		return fmt.Errorf("默认只允许执行查询语句，检测到写操作（PRAGMA %s）；%s", name, allowWriteHint)
+		return fmt.Errorf("仅允许只读查询，检测到写操作（PRAGMA %s）。%s", name, allowWriteHint)
 	}
 	return nil
 }

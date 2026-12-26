@@ -398,9 +398,9 @@ func TestSummary(t *testing.T) {
 	}{
 		{&db.Result{Columns: []string{"a"}, Rows: [][]db.Value{{db.TextValue("1")}}}, "返回 1 行"},
 		{&db.Result{Columns: []string{"a"}}, "返回 0 行"},
-		{&db.Result{RowsAffected: 3, HasRowsAffected: true}, "查询成功，影响 3 行"},
-		{&db.Result{}, "查询成功"},
-		{nil, "查询成功"},
+		{&db.Result{RowsAffected: 3, HasRowsAffected: true}, "执行成功，影响 3 行"},
+		{&db.Result{}, "执行成功"},
+		{nil, "执行成功"},
 	}
 	for _, tt := range cases {
 		if got := tt.result.Summary(); got != tt.want {

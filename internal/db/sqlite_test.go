@@ -56,7 +56,7 @@ line2'),
 	if !insert.HasRowsAffected || insert.RowsAffected != 2 {
 		t.Fatalf("INSERT 受影响行数不符合预期：%+v", insert)
 	}
-	if insert.Summary() != "查询成功，影响 2 行" {
+	if insert.Summary() != "执行成功，影响 2 行" {
 		t.Fatalf("INSERT 摘要不符合预期：%q", insert.Summary())
 	}
 
@@ -114,7 +114,7 @@ line2'),
 	if !update.HasRowsAffected || update.RowsAffected != 0 {
 		t.Fatalf("UPDATE 影响 0 行也应报告：%+v", update)
 	}
-	if update.Summary() != "查询成功，影响 0 行" {
+	if update.Summary() != "执行成功，影响 0 行" {
 		t.Fatalf("UPDATE 摘要不符合预期：%q", update.Summary())
 	}
 }

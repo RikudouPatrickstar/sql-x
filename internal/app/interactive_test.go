@@ -103,7 +103,7 @@ func TestInteractiveSQLiteReusesConnection(t *testing.T) {
 	if strings.Contains(got.stdout, "999") {
 		t.Fatalf(`\q 之后不应继续执行语句：%q`, got.stdout)
 	}
-	if got.stderr != "查询成功\n查询成功，影响 1 行\n返回 1 行\n" {
+	if got.stderr != "执行成功\n执行成功，影响 1 行\n返回 1 行\n" {
 		t.Fatalf("交互模式状态摘要不符合预期：%q", got.stderr)
 	}
 }

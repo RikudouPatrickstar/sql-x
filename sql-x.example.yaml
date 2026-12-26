@@ -5,15 +5,15 @@
 # 当前工作目录下的 sql-x.yaml 不会被自动加载。
 #
 # 优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
-# sql-x 自身只读取 SQL_X_CONFIG（用于指定配置文件路径）；Oracle 官方驱动
-# 运行时可能读取其自身的 ORACLE_GO_* 等环境变量。
+# sql-x 的连接配置只读取 SQL_X_CONFIG（用于指定配置文件路径），不通过环境变量
+# 提供连接参数。Oracle 官方驱动运行时可能读取其自身的 ORACLE_GO_* 等环境变量。
 
 default_connection: local
 
 connections:
   local:
     driver: sqlite
-    # 也可以是 :memory:；其他路径对应的文件必须已经存在。
+    # 也可以是 :memory:。其他路径对应的文件必须已经存在。
     path: ./app.db
 
   postgres:
@@ -26,7 +26,7 @@ connections:
     connect_timeout: 15s
     tls:
       mode: verify-full
-      # 省略 ca_file 时使用系统根证书；ca_file 只能与 verify-ca 或 verify-full 一起使用。
+      # 省略 ca_file 时使用系统根证书。ca_file 只能与 verify-ca 或 verify-full 一起使用。
       ca_file: /etc/ssl/certs/db-ca.pem
 
   mysql:
@@ -69,7 +69,7 @@ connections:
     password: change-me
     # Oracle 在此填写服务名。
     database: FREEPDB1
-    # Oracle TCPS 始终校验证书链；verify-full 使用 ca_file 作为临时 ewallet.pem，省略时使用系统根证书。
+    # Oracle TCPS 始终校验证书链。verify-full 使用 ca_file 作为临时 ewallet.pem，省略时使用系统根证书。
     tls:
       mode: verify-full
       ca_file: /etc/ssl/certs/oracle-ca.pem

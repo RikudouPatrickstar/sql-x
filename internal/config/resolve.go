@@ -212,7 +212,7 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 			path, pathSet = overrides.Path, true
 		}
 		if !pathSet {
-			return nil, fmt.Errorf("sqlite 缺少必填项 path；请使用 --path <PATH>，或在连接配置中设置 path")
+			return nil, fmt.Errorf("sqlite 缺少必填项 path，请使用 --path <PATH> 或在连接配置中设置 path")
 		}
 		if strings.TrimSpace(path) == "" {
 			return nil, fmt.Errorf("sqlite 的 path 不能为空")
@@ -229,7 +229,7 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 
 	// ---------- 网络数据库 ----------
 	if overrides.PathSet || (connection != nil && connection.Path != nil) {
-		return nil, fmt.Errorf("%s 不支持 path；请使用 database 指定数据库名，SQLite 才使用 path", driver)
+		return nil, fmt.Errorf("%s 不支持 path，请使用 database 指定数据库名（path 仅用于 SQLite）", driver)
 	}
 
 	host, hostSet := ptrValueField(connection, func(c *connectionConfig) *string { return c.Host })
@@ -259,7 +259,7 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 		user, userSet = overrides.User, true
 	}
 	if !userSet || strings.TrimSpace(user) == "" {
-		return nil, fmt.Errorf("%s 缺少必填项 user；请使用 --user <USER>，或在连接配置中设置 user", driver)
+		return nil, fmt.Errorf("%s 缺少必填项 user，请使用 --user <USER> 或在连接配置中设置 user", driver)
 	}
 
 	password, passwordSet := ptrValueField(connection, func(c *connectionConfig) *string { return c.Password })
@@ -275,7 +275,7 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 		database, databaseSet = overrides.Database, true
 	}
 	if !databaseSet || strings.TrimSpace(database) == "" {
-		return nil, fmt.Errorf("%s 缺少必填项 database；请使用 --database <NAME>，或在连接配置中设置 database", driver)
+		return nil, fmt.Errorf("%s 缺少必填项 database，请使用 --database <NAME> 或在连接配置中设置 database", driver)
 	}
 
 	// ---------- TLS ----------
@@ -318,7 +318,7 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 			return nil, fmt.Errorf("tls.ca_file 不能为空")
 		}
 		if !mode.VerifiesCertificate() {
-			return nil, fmt.Errorf("tls.ca_file 只能与 verify-ca 或 verify-full 一起使用；当前 tls.mode 为 %s，可用 --tls-ca \"\" 清除继承的 CA 文件", mode)
+			return nil, fmt.Errorf("tls.ca_file 只能与 verify-ca 或 verify-full 一起使用。当前 tls.mode 为 %s；如该文件继承自配置，可用 --tls-ca \"\" 清除", mode)
 		}
 	}
 
@@ -376,7 +376,7 @@ func selectConnection(cfg *fileConfig, configPath string, requestedSet bool, req
 	}
 
 	return "", nil, fmt.Errorf(
-		"在 %s 中找到多个连接（%s）；请使用 --connection、default_connection 或唯一的连接进行选择",
+		"在 %s 中找到多个连接（%s）。请使用 --connection 选择，或在配置中设置 default_connection 或只保留一个连接",
 		configPath, displayNames(names),
 	)
 }

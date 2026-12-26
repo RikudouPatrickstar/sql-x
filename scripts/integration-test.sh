@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # 使用 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，
-# 然后运行 internal/db 中由环境变量启用的集成测试。SQLite 使用纯 Go 内存库，
-# 不依赖 Docker。
+# 然后运行 internal/db 中由环境变量启用的集成测试。本脚本不包含 SQLite。
 set -euo pipefail
 
 if ! command -v docker >/dev/null 2>&1; then

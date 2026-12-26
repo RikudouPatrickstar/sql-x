@@ -80,7 +80,7 @@ func TestSQLiteEndToEnd(t *testing.T) {
 		"-e", `CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)`,
 		"--allow-write", "--driver", "sqlite", "--path", dbPath,
 	}, "", nil, nil)
-	if create.code != ExitSuccess || create.stdout != "" || create.stderr != "查询成功\n" {
+	if create.code != ExitSuccess || create.stdout != "" || create.stderr != "执行成功\n" {
 		t.Fatalf("建表结果不符合预期：%+v", create)
 	}
 
@@ -88,7 +88,7 @@ func TestSQLiteEndToEnd(t *testing.T) {
 		"-e", `INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, '张三')`,
 		"--allow-write", "--driver", "sqlite", "--path", dbPath,
 	}, "", nil, nil)
-	if insert.code != ExitSuccess || insert.stdout != "" || insert.stderr != "查询成功，影响 2 行\n" {
+	if insert.code != ExitSuccess || insert.stdout != "" || insert.stderr != "执行成功，影响 2 行\n" {
 		t.Fatalf("插入结果不符合预期：%+v", insert)
 	}
 
@@ -208,7 +208,7 @@ func TestSQLiteOutputFormatsAndFiles(t *testing.T) {
 
 	// 写语句即使指定 JSON 格式也不产生 stdout。
 	writeJSON := runTest(t, []string{"-e", "UPDATE t SET name = 'x'", "--allow-write", "--driver", "sqlite", "--path", dbPath, "--format", "json"}, "", nil, nil)
-	if writeJSON.code != ExitSuccess || writeJSON.stdout != "" || writeJSON.stderr != "查询成功，影响 2 行\n" {
+	if writeJSON.code != ExitSuccess || writeJSON.stdout != "" || writeJSON.stderr != "执行成功，影响 2 行\n" {
 		t.Fatalf("写语句 JSON 输出不符合预期：%+v", writeJSON)
 	}
 

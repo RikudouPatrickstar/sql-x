@@ -57,7 +57,7 @@ func run(
 			// 未提供 SQL 输入且标准输入是终端时自动进入交互模式。
 			interactive = true
 		} else {
-			fmt.Fprint(stderr, "错误：必须提供一个 SQL 文件（使用 - 从标准输入读取）或 --execute <SQL>，或使用 --interactive 进入交互模式\n使用 sql-x --help 查看用法。\n")
+			fmt.Fprint(stderr, "错误：必须提供一个 SQL 文件（- 表示标准输入）、--execute <SQL> 或 --interactive 中的一项\n使用 sql-x --help 查看用法。\n")
 			return ExitUsage
 		}
 	}

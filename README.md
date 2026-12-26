@@ -1,22 +1,22 @@
 # sql-x
 
-`sql-x` 是一个纯 Go 编写的命令行工具：对数据库执行单条 SQL，或进入交互式输入输出会话，并把结果导出为表格、CSV、TSV、JSON、JSONL 或 Markdown。默认只允许只读查询；数据库连接定义在 YAML 配置的命名连接中，也可以用命令行参数临时覆盖。
+`sql-x` 是一个纯 Go 编写的命令行工具，用于对数据库执行单条 SQL 或进入交互式会话，并支持把结果导出为表格、CSV、TSV、JSON、JSONL 或 Markdown。默认只允许只读查询。数据库连接定义在 YAML 配置的命名连接中，也可以用命令行参数临时覆盖。
 
 ## 特性
 
-- 纯 Go 实现，可用 `CGO_ENABLED=0` 构建单二进制；SQLite 和 Oracle 不依赖外部客户端库。
+- 纯 Go 实现，可用 `CGO_ENABLED=0` 构建单二进制。SQLite 和 Oracle 不依赖外部客户端库。
 - 支持 `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle` 六种驱动。
 - SQL 可来自文件、标准输入（`-`）、`-e/--execute`，或通过 `-i/--interactive` 进入交互式会话（未提供 SQL 且标准输入是终端时自动进入）。
 - 默认只读，`INSERT`、`UPDATE`、`DELETE`、DDL 等写操作必须显式传入 `--allow-write`。
 - 输出格式：`table`、`csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）、`markdown`。
 - 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
-- YAML 配置支持多个命名连接；配置文件路径可由 `SQL_X_CONFIG` 指定。
+- YAML 配置支持多个命名连接。配置文件路径可由 `SQL_X_CONFIG` 指定。
 
 ## 下载与发布
 
-推送 `v*` 标签会触发 [`.github/workflows/build.yml`](.github/workflows/build.yml)：先检查代码格式、运行 `go vet` 和测试，再交叉编译并发布 GitHub Release。手动触发该工作流只运行测试并上传 Actions 产物，不发布 Release。
+推送 `v*` 标签会触发 [`.github/workflows/build.yml`](.github/workflows/build.yml)：先检查代码格式、运行 `go vet` 和测试，再交叉编译并发布 GitHub Release。手动触发该工作流时会运行测试、交叉编译并上传 Actions 产物，不发布 Release。
 
-发布包命名为 `sql-x_<版本>_<系统>_<架构>.tar.gz`，Windows 使用 `.zip`；包内包含二进制、`README.md` 和 `sql-x.example.yaml`，仓库存在 `LICENSE` 时也会一并包含。Release 同时附带 `SHA256SUMS` 校验文件。
+发布包命名为 `sql-x_<版本>_<系统>_<架构>.tar.gz`，Windows 使用 `.zip`。包内包含二进制、`README.md` 和 `sql-x.example.yaml`，仓库存在 `LICENSE` 时也会一并包含。Release 同时附带 `SHA256SUMS` 校验文件。
 
 支持的平台：
 
@@ -35,7 +35,7 @@
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o sql-x ./cmd/sql-x
 ```
 
-不传 `-X main.version=...` 时，`sql-x --version` 显示 `dev`。
+不传 `-X main.version=...` 时，`sql-x --version` 输出 `sql-x version dev`。
 
 ## 快速开始
 
@@ -72,7 +72,7 @@ sql-x [选项] -e <SQL>
 sql-x [选项] -i
 ```
 
-`<SQL_FILE>`、`-e/--execute` 与 `-i/--interactive` 最多只能提供一个。三者都未提供时：标准输入是终端则自动进入交互模式；否则保持原有行为，报告用法错误。若命令行 SQL 以 `--` 注释开头，请使用 `--execute=SQL` 形式，避免被解析为选项。
+`<SQL_FILE>`、`-e/--execute` 与 `-i/--interactive` 最多只能提供一个。三者都未提供时，如果标准输入是终端则自动进入交互模式，否则报告用法错误。
 
 | 选项 | 说明 |
 | --- | --- |
@@ -98,7 +98,7 @@ sql-x [选项] -i
 | `-h, --help` | 显示完整帮助 |
 | `--version` | 显示版本 |
 
-退出码：`0` 表示成功、显示帮助或版本，以及交互模式正常退出（单条语句执行失败不会改变交互模式的最终退出码）；`1` 表示运行时错误（SQL、配置、连接、执行或写入失败）；`2` 表示命令行用法错误。
+退出码 `0` 表示成功、显示帮助或版本，以及交互模式正常退出（单条语句执行失败不会改变交互模式的最终退出码）。退出码 `1` 表示运行时错误（SQL、配置、连接、执行或写入失败），`2` 表示命令行用法错误。
 
 ## 配置文件
 
@@ -110,9 +110,9 @@ sql-x [选项] -i
 4. 用户主目录的 `.sql-x.yaml`
 5. Unix 系统级 `/etc/sql-x/config.yaml`
 
-当前工作目录下的 `sql-x.yaml` **不会**被自动加载。显式指定或由 `SQL_X_CONFIG` 指定的文件不存在时直接报错，不回退；自动查找命中的文件如果解析失败也会直接报错。
+当前工作目录下的 `sql-x.yaml` **不会**被自动加载。显式指定或由 `SQL_X_CONFIG` 指定的文件不存在时直接报错，不回退。自动查找命中的文件如果解析失败也会直接报错。
 
-`sql-x` 自身只读取 `SQL_X_CONFIG` 这一个环境变量，数据库连接参数不通过环境变量提供；Oracle 官方驱动运行时可能读取其自身的 `ORACLE_GO_*` 等环境变量，这些变量不属于 `sql-x` 配置。
+`sql-x` 的连接配置只读取 `SQL_X_CONFIG`，不通过环境变量提供数据库连接参数。其他库或运行环境可能读取自身环境变量，例如 Oracle 官方驱动运行时会读取 `ORACLE_GO_*` 等变量，它们不属于 `sql-x` 配置。
 
 完整示例见 [`sql-x.example.yaml`](sql-x.example.yaml)：
 
@@ -166,7 +166,7 @@ YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误
 
 ### 连接选择与优先级
 
-未指定 `--connection` 时，依次选择：`default_connection` 指定的连接、名为 `default` 的连接、唯一的连接；存在多个连接且无法确定时报错。没有加载配置文件却指定了 `--connection` 也会报错，并列出查找过的路径。
+未指定 `--connection` 时，依次选择 `default_connection` 指定的连接、名为 `default` 的连接或唯一的连接。存在多个连接且无法确定时会报错。没有加载配置文件却指定了 `--connection` 也会报错，并列出查找过的路径。
 
 连接参数优先级：**命令行连接选项 > 选中的命名连接 > 内置默认值**。命令行选项可以只覆盖部分字段。
 
@@ -185,39 +185,39 @@ YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误
 
 - `disable`：禁用 TLS。
 - `allow`（仅 PostgreSQL）：先尝试明文，失败后再尝试 TLS。
-- `prefer`：优先 TLS 且不校验证书；服务器不支持 TLS 时回退。PostgreSQL、MySQL、MariaDB 回退到明文，SQL Server 回退到仅加密登录包。
-- `require`：非 Oracle 驱动使用 TLS 加密但不校验证书，适合自签名证书的测试环境；Oracle 的语义见下文。
+- `prefer`：优先使用 TLS 但不校验证书。服务器不支持 TLS 时回退：PostgreSQL、MySQL、MariaDB 回退到明文，SQL Server 回退到仅加密登录包。
+- `require`：非 Oracle 驱动使用 TLS 加密但不校验证书，适合自签名证书的测试环境。Oracle 的语义见下文。
 - `verify-ca`：校验证书链，不校验服务器主机名。
 - `verify-full`：同时校验证书链和服务器主机名。
 
-命令行可用 `--tls-mode`、`--tls-ca` 覆盖配置；将 `--tls-ca` 设为空字符串可以清除从配置继承的 CA 文件。
+命令行可用 `--tls-mode`、`--tls-ca` 覆盖配置。将 `--tls-ca` 设为空字符串可以清除从配置继承的 CA 文件。
 
-Oracle 使用官方驱动，TCPS 连接始终校验证书链：`require` 只关闭服务器主机名/DN 匹配，证书仍须由系统根证书信任；`verify-full` 同时校验证书链与服务器主机名，配置 `tls.ca_file` 时会作为临时 `ewallet.pem` 交给官方驱动加载，未配置时使用系统根证书。
+Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关闭服务器主机名/DN 匹配，证书仍须由系统根证书信任。`verify-full` 同时校验证书链与服务器主机名：配置 `tls.ca_file` 时会作为临时 `ewallet.pem` 交给官方驱动加载，未配置时使用系统根证书。
 
 ## SQL 输入与只读限制
 
 - 输入必须是合法 UTF-8，开头的 UTF-8 BOM 会被忽略。
-- 末尾的空白、分号和注释（`--`、`#` 和可嵌套的 `/* ... */`）会被移除；开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符和 PostgreSQL dollar-quoted 字符串，不会误删其中的内容。
-- 单次执行（文件、`-e`、标准输入或交互模式一次提交）只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会被拒绝；非交互模式下这些校验在建立连接前完成。
-- 默认只允许查询语句：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。包含写操作、无法识别的语句会在建立连接前被拒绝，并提示添加 `--allow-write`。
+- 末尾的空白、分号和注释（`--`、`#` 和可嵌套的 `/* ... */`）会被移除。开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符和 PostgreSQL dollar-quoted 字符串，不会误删其中的内容。
+- 单次执行（文件、`-e`、标准输入或交互模式一次提交）只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会被拒绝。非交互模式下这些校验在建立连接前完成。
+- 默认只允许只读查询：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。包含写操作或无法识别的语句会在建立连接前被拒绝，并提示添加 `--allow-write`。
 - `--allow-write` 跳过只读检查。SQL Server 的 DML 走执行路径，只报告受影响行数，不输出 `OUTPUT` 子句返回的行。
-- 只读检查基于词法分析，无法阻止查询调用的函数或存储过程产生副作用；需要强隔离时应使用只读数据库账号。
+- 只读检查基于词法分析，无法阻止查询调用的函数或存储过程产生副作用。需要强隔离时应使用只读数据库账号。
 
 ## 交互模式
 
-- 触发方式：传入 `-i/--interactive`；或者不传任何 SQL 输入且标准输入是终端时自动进入。`-i` 也可用于管道输入，此时按普通逐行输入处理，不显示提示符也不写历史。
-- 主提示符会显示当前连接名或数据库名，避免忘记连接的数据库：使用命名连接时显示连接名（如 `sql-x[local-postgres]> `）；未使用命名连接时，网络数据库显示 `驱动:库名`（如 `sql-x[postgres:appdb]> `），SQLite 显示 `sqlite:路径`（如 `sql-x[sqlite:./app.db]> `、`sql-x[sqlite::memory:]> `）。提示符不包含用户名或密码等凭据；多行续行提示符为 `...> `。
-- 输入以分号结束一条 SQL 语句，支持多行输入；未闭合的字符串、带引号/方括号标识符、dollar-quoted 字符串或块注释会自动等待后续行，末尾的空白和注释可以跟在分号之后。EOF 时如果还有未以分号结束的内容，会先作为一条 SQL 提交执行再退出。
-- 一次提交的缓冲仍只允许一条 SQL 语句；同一缓冲中包含多条语句时会报错并清空缓冲，但会话继续。
+- 触发方式：传入 `-i/--interactive`，或不传任何 SQL 输入且标准输入是终端时自动进入。`-i` 也可用于管道输入，此时按普通逐行输入处理，不显示提示符也不写历史。
+- 主提示符会显示当前连接名或数据库名，方便确认当前连接。使用命名连接时显示连接名（如 `sql-x[local-postgres]> `）。未使用命名连接时，网络数据库显示 `驱动:库名`（如 `sql-x[postgres:appdb]> `），SQLite 显示 `sqlite:路径`（如 `sql-x[sqlite:./app.db]> `、`sql-x[sqlite::memory:]> `）。提示符不包含用户名或密码等凭据，多行续行提示符为 `...> `。
+- 输入以分号结束一条 SQL 语句，支持多行输入。未闭合的字符串、带引号/方括号标识符、dollar-quoted 字符串或块注释会自动等待后续行。分号后仅有空白或注释时也视为语句结束。EOF 时如果还有未以分号结束的内容，会先作为一条 SQL 提交执行再退出。
+- 一次提交的缓冲仍只允许一条 SQL 语句。同一缓冲中包含多条语句时会报错并清空缓冲，但会话继续。
 - 元命令只在缓冲为空时识别（整行匹配，忽略大小写）：
   - `\q`、`\quit`、`.quit`、`.exit`：退出交互模式。
   - `\h`、`\?`、`.help`：显示交互帮助。
   - 其他以 `\` 或 `.` 开头的未知命令会提示错误并继续，不会发送给数据库。
-- 启动时建立一次数据库连接并在整个会话中复用，因此在 SQLite `:memory:` 中建表后，后续语句可以继续访问同一内存数据库。`--allow-write` 作用于整个会话，默认仍只读；每条语句都会重新执行只读检查。
+- 启动时建立一次数据库连接并在整个会话中复用。在 SQLite `:memory:` 中建表后，后续语句可以继续访问同一内存数据库。`--allow-write` 作用于整个会话，默认仍只读，每条语句都会重新执行只读检查。
 - 单条语句的语法/执行错误或只读限制错误只输出到 stderr，不退出会话。正常退出（`\q` 或 EOF）返回退出码 `0`，即使会话中出现过单条语句错误。
-- 查询结果直接输出到标准输出（屏幕），默认 `table` 格式，`--format` 可临时选择其他格式；交互模式**不支持 `--output`**（包括 `--output -`），启动时传入会报用法错误。提示符、行编辑回显、错误和状态摘要都写入 stderr，因此 `sql-x -i > out.txt` 时 stdout 文件只包含查询结果。
-- 输入阶段按 `Ctrl+C` 清空当前已输入的多行内容并回到主提示符；查询执行期间按 `Ctrl+C` 取消当前查询，打印 `查询已取消` 后返回提示符，不退出会话。取消依赖各数据库驱动对上下文取消的支持；如果驱动不响应取消，可能需要等待语句自然结束。
-- 终端下使用行编辑和历史记录，默认历史文件为 `~/.sql-x_history`；无法确定用户主目录时禁用历史。`Ctrl+D` 在输入行为空时退出会话。
+- 查询结果直接输出到标准输出，默认 `table` 格式，`--format` 可临时选择其他格式。交互模式**不支持 `--output`**（包括 `--output -`），启动时传入会报用法错误。提示符、行编辑回显、错误和状态摘要都写入 stderr，因此 `sql-x -i > out.txt` 时 stdout 文件只包含查询结果。
+- 输入阶段按 `Ctrl+C` 清空当前已输入的多行内容并回到主提示符。查询执行期间按 `Ctrl+C` 取消当前查询，打印 `查询已取消` 后返回提示符，不退出会话。取消依赖各数据库驱动对上下文取消的支持；如果驱动不响应取消，可能需要等待语句自然结束。
+- 终端下使用行编辑和历史记录，默认历史文件为 `~/.sql-x_history`。无法确定用户主目录时禁用历史。`Ctrl+D` 在输入行为空时退出会话。
 
 ## 输出
 
@@ -227,24 +227,23 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链：`require` 只关�
 | `--format FORMAT` | 指定格式输出到标准输出 |
 | `--output FILE` | 省略 `--format` 时按 `csv` 写入文件 |
 | `--format FORMAT --output FILE` | 指定格式写入文件 |
-| `--output -` | 写入标准输出 |
+| `--output -` | 写入标准输出；省略 `--format` 时同样按 `csv` 输出 |
 | `--no-header` | 仅 `csv` 和 `tsv` 可用，省略表头行 |
 
-- 所有格式都可以写入标准输出或文件，`--output FILE` 会覆盖已有文件；交互模式禁止 `--output`，结果直接写到标准输出。
-- 成功执行后的简短状态写入 stderr，例如 `返回 2 行`、`查询成功，影响 3 行`、`查询成功`。
-- `table` 和 `markdown` 中，`NULL` 显示为 `NULL`，二进制值显示为 `<N bytes>`，换行、制表符和其他控制字符会被转义；Markdown 还会转义 `|` 和 `\`。
-- `csv` 和 `tsv` 中，`NULL` 写为空字段，二进制值写为小写并带 `0x` 前缀的十六进制字符串；需要时按 CSV 规则加引号，换行符为 `\n`。
-- `json` 输出紧凑 JSON 数组，`jsonl` 每行输出一个对象；`NULL` 为 `null`，二进制值为 `"0x..."` 字符串。普通值统一按文本保存，因此数字和日期在 JSON 中也是字符串。重复列名的后续列追加 `_2`、`_3` 等后缀。
+- 所有格式都可以写入标准输出或文件。`--output FILE` 会覆盖已有文件。交互模式禁止 `--output`，结果直接写到标准输出。
+- 成功执行后的状态摘要写入 stderr，例如 `返回 2 行`、`执行成功，影响 3 行`、`执行成功`。
+- `table` 和 `markdown` 中，`NULL` 显示为 `NULL`，二进制值显示为 `<N bytes>`，换行、制表符和其他控制字符会被转义。Markdown 还会转义 `|` 和 `\`。
+- `csv` 和 `tsv` 中，`NULL` 写为空字段，二进制值写为小写并带 `0x` 前缀的十六进制字符串。字段需要时按 CSV 规则加引号，换行符为 `\n`。
+- `json` 输出紧凑 JSON 数组，`jsonl` 每行输出一个对象。`NULL` 为 `null`，二进制值为 `"0x..."` 字符串。普通值统一按文本保存，因此数字和日期在 JSON 中也是字符串。重复列名的后续列追加 `_2`、`_3` 等后缀。
 - 空结果集仍保留结构：`table`、`csv`、`tsv`、`markdown` 保留表头，`json` 输出 `[]`，`jsonl` 不输出内容。不返回行集的语句（如 `INSERT`、`UPDATE`、DDL）不产生 stdout 输出，只在 stderr 报告状态及受影响行数（若有）。
 
 ## 实现说明与限制
 
-- PostgreSQL 使用 `database/sql` 与 `pgx/v5/stdlib` 驱动（简单查询协议）；`bytea` 解码为二进制，`boolean` 输出为 `true`/`false`，`timestamptz` 统一格式化为 UTC。
-- MySQL 与 MariaDB 使用 `go-sql-driver/mysql` 文本协议，二进制列按列类型识别；MariaDB 的 `RETURNING` 结果会作为行集输出。
-- SQLite 使用纯 Go 的 `modernc.org/sqlite`；SQL Server 使用微软官方驱动 `microsoft/go-mssqldb`；Oracle 使用 Oracle 官方纯 Go 驱动 `github.com/oracle/go-oracledb/v26`。
-- SQL Server 的常见 DML 走 `Exec` 路径以获取受影响行数；DML 中的 `OUTPUT` 结果不会输出，只报告受影响行数。
+- PostgreSQL 使用 `database/sql` 与 `pgx/v5/stdlib` 驱动（简单查询协议）。`bytea` 解码为二进制，`boolean` 输出为 `true`/`false`，`timestamptz` 统一格式化为 UTC。
+- MySQL 与 MariaDB 使用 `go-sql-driver/mysql` 文本协议，二进制列按列类型识别。MariaDB 的 `RETURNING` 结果会作为行集输出。
+- SQLite 使用纯 Go 的 `modernc.org/sqlite`。SQL Server 使用微软官方驱动 `microsoft/go-mssqldb`。Oracle 使用 Oracle 官方纯 Go 驱动 `github.com/oracle/go-oracledb/v26`。
 - Oracle 的 DML 自动提交。受“一次只执行一条语句”约束，Oracle 匿名 PL/SQL 块以及 SQL Server 多语句批处理不受支持。Oracle 官方驱动未支持的类型（如 `XMLTYPE`、`ROWID`、`BFILE` 等）不在支持范围内。
-- 查询结果会先在内存中完整组装，再按格式输出；超大结果集应通过 SQL 自行限制行数。
+- 查询结果会先在内存中完整组装，再按格式输出。超大结果集应通过 SQL 自行限制行数。
 
 ## 开发与测试
 
@@ -262,7 +261,7 @@ go test ./...
 ./scripts/integration-test.sh
 ```
 
-脚本会通过 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，并运行 `internal/db` 中的 `TestIntegration*` 集成测试（未设置 `SQL_X_TEST_*` 时这些测试会自动跳过）。首次运行需要拉取镜像，且 Docker 环境需有足够内存。集成测试使用普通 TCP 连接，不包含 Oracle TCPS 真实握手测试。
+脚本会通过 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，并运行 `internal/db` 中的 `TestIntegration*` 集成测试，未设置 `SQL_X_TEST_*` 时这些测试会自动跳过。首次运行需要拉取镜像，且 Docker 环境需有足够内存。集成测试中 MySQL 和 SQL Server 使用 `prefer` 走不校验证书的加密连接，其余使用普通 TCP，不包含自定义 CA 校验和 Oracle TCPS 的真实握手测试。
 
 如需验证常见字段类型的解码与输出格式，可运行字段类型覆盖测试：
 
@@ -271,4 +270,4 @@ go test ./...
 ./scripts/type-coverage-test.sh sqlite postgres
 ```
 
-测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据，按各数据库支持情况覆盖数值、布尔、字符串、二进制、日期时间、JSON 等常见类型及部分数据库特有类型（如 PostgreSQL 的数组/枚举、MariaDB 的 UUID/INET6、SQL Server 的 `UNIQUEIDENTIFIER` 等）；Oracle 测试数据不包含官方驱动未支持的 `XMLTYPE` 等类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestTypeCoverage`，每个数据库测试完成后立即释放容器；SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。
+测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据。测试按各数据库支持情况覆盖数值、布尔、字符串、二进制、日期时间、JSON 等常见类型，以及部分数据库特有类型（如 PostgreSQL 的数组/枚举、MariaDB 的 UUID/INET6、SQL Server 的 `UNIQUEIDENTIFIER` 等）。Oracle 测试数据不包含官方驱动未支持的 `XMLTYPE` 等类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestTypeCoverage`，每个数据库测试完成后立即释放容器。SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。

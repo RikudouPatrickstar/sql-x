@@ -73,13 +73,13 @@ func (r *Result) Cell(row, column int) Value {
 // Summary 返回写入 stderr 的简短执行状态。
 func (r *Result) Summary() string {
 	if r == nil {
-		return "查询成功"
+		return "执行成功"
 	}
 	if r.HasRowSet() {
 		return fmt.Sprintf("返回 %d 行", len(r.Rows))
 	}
 	if r.HasRowsAffected {
-		return fmt.Sprintf("查询成功，影响 %d 行", r.RowsAffected)
+		return fmt.Sprintf("执行成功，影响 %d 行", r.RowsAffected)
 	}
-	return "查询成功"
+	return "执行成功"
 }

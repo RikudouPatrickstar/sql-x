@@ -68,7 +68,7 @@ type Plan struct {
 
 // NewPlan 根据命令行输出选项确定实际格式与目标位置：
 //
-//   - 未指定 --format 时：写入文件默认 CSV，写入标准输出默认 table；
+//   - 未指定 --format 时：指定 --output（包括 -）默认 CSV，否则默认 table；
 //   - --output - 表示写入标准输出；
 //   - --no-header 只能与 CSV 或 TSV 一起使用。
 func NewPlan(formatRaw string, formatSet bool, outputPath string, outputSet bool, noHeader bool) (Plan, error) {
