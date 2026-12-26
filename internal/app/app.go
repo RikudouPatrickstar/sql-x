@@ -51,10 +51,28 @@ func run(
 		return ExitSuccess
 	}
 
+	interactive := opts.Interactive
+	if !interactive && !opts.HasSQLFile && !opts.ExecuteSet {
+		if stdinIsTerminal(stdin) {
+			// 未提供 SQL 输入且标准输入是终端时自动进入交互模式。
+			interactive = true
+		} else {
+			fmt.Fprint(stderr, "错误：必须提供一个 SQL 文件（使用 - 从标准输入读取）或 --execute <SQL>，或使用 --interactive 进入交互模式\n使用 sql-x --help 查看用法。\n")
+			return ExitUsage
+		}
+	}
+	if interactive && opts.OutputSet {
+		fmt.Fprint(stderr, "错误：交互模式不支持 --output，查询结果会直接输出到屏幕\n使用 sql-x --help 查看用法。\n")
+		return ExitUsage
+	}
+
 	plan, err := output.NewPlan(opts.Format, opts.FormatSet, opts.Output, opts.OutputSet, opts.NoHeader)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n使用 sql-x --help 查看用法。\n", err)
 		return ExitUsage
+	}
+	if interactive {
+		return runInteractive(ctx, opts, plan, stdin, stdout, stderr, getenv, autoCandidates)
 	}
 
 	// SQL 输入校验和只读检查都在建立数据库连接之前完成。
@@ -70,24 +88,7 @@ func run(
 		}
 	}
 
-	settings, err := config.Resolve(opts.Overrides(), getenv, autoCandidates)
-	if err != nil {
-		fmt.Fprintf(stderr, "错误：%v\n", err)
-		return ExitFailure
-	}
-
-	conn, err := db.Open(ctx, db.Config{
-		Driver:         string(settings.Driver),
-		Host:           settings.Host,
-		Port:           settings.Port,
-		User:           settings.User,
-		Password:       settings.Password,
-		Database:       settings.Database,
-		Path:           settings.Path,
-		TLSMode:        string(settings.TLS.Mode),
-		TLSCAFile:      settings.TLS.CAFile,
-		ConnectTimeout: settings.ConnectTimeout,
-	})
+	conn, err := openConnection(ctx, opts, getenv, autoCandidates)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
@@ -99,13 +100,45 @@ func run(
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
 	}
-
-	if err := writeOutput(result, plan, stdout); err != nil {
+	if err := writeResult(result, plan, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
 	}
-	fmt.Fprintln(stderr, result.Summary())
 	return ExitSuccess
+}
+
+// openConnection 解析配置并建立数据库连接，供单次执行与交互模式复用。
+func openConnection(
+	ctx context.Context,
+	opts *cli.Options,
+	getenv func(string) string,
+	autoCandidates []string,
+) (db.Connection, error) {
+	settings, err := config.Resolve(opts.Overrides(), getenv, autoCandidates)
+	if err != nil {
+		return nil, err
+	}
+	return db.Open(ctx, db.Config{
+		Driver:         string(settings.Driver),
+		Host:           settings.Host,
+		Port:           settings.Port,
+		User:           settings.User,
+		Password:       settings.Password,
+		Database:       settings.Database,
+		Path:           settings.Path,
+		TLSMode:        string(settings.TLS.Mode),
+		TLSCAFile:      settings.TLS.CAFile,
+		ConnectTimeout: settings.ConnectTimeout,
+	})
+}
+
+// writeResult 写出单条语句的结果并把状态摘要写入 stderr。
+func writeResult(result *db.Result, plan output.Plan, stdout, stderr io.Writer) error {
+	if err := writeOutput(result, plan, stdout); err != nil {
+		return err
+	}
+	fmt.Fprintln(stderr, result.Summary())
+	return nil
 }
 
 // loadSQL 根据输入来源读取并规范化 SQL。

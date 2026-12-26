@@ -21,6 +21,8 @@ type Options struct {
 	Execute    string
 	ExecuteSet bool
 
+	Interactive bool
+
 	AllowWrite bool
 
 	ConfigPath    string
@@ -61,15 +63,24 @@ type Options struct {
 
 // HelpText 返回完整的命令行帮助文本。
 func HelpText() string {
-	return `sql-x 对数据库执行 SQL 文件、标准输入或命令行语句，并导出查询结果。
+	return `sql-x 对数据库执行 SQL 文件、标准输入、命令行语句，或进入交互式输入输出。
 
 用法：
   sql-x [选项] <SQL_FILE>
   sql-x [选项] -e <SQL>
+  sql-x [选项] -i
 
-输入（必须且只能提供一个）：
+输入（最多提供一个；都不提供且标准输入是终端时自动进入交互模式）：
   <SQL_FILE>                       SQL 文件路径；使用 - 从标准输入读取
   -e, --execute <SQL>              直接执行命令行指定的 SQL
+  -i, --interactive                进入交互模式，逐条读取并执行 SQL
+
+交互模式：
+  输入以分号结束一条 SQL 语句，支持多行输入；EOF 时提交剩余内容并退出。
+  \q、\quit、.quit、.exit 退出；\h、\?、.help 显示交互帮助。
+  输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询执行期间 Ctrl+C 取消当前查询。
+  查询结果直接输出到屏幕（标准输出），因此交互模式不支持 --output。
+  终端下支持行编辑和历史记录，默认历史文件为 ~/.sql-x_history。
 
 执行选项：
       --allow-write                允许执行写操作（默认仅允许只读查询）
@@ -90,7 +101,7 @@ func HelpText() string {
 
 输出选项：
   -f, --format <FORMAT>            table、csv、tsv、json、jsonl、markdown（默认 table；写入文件时默认 csv）
-  -o, --output <FILE>              输出文件；使用 - 写入标准输出
+  -o, --output <FILE>              输出文件；使用 - 写入标准输出（交互模式不支持）
       --no-header                  省略 CSV 或 TSV 的表头行
 
 其他：
@@ -108,6 +119,7 @@ func HelpText() string {
 示例：
   sql-x report.sql --connection prod --format csv
   sql-x -e "SELECT * FROM users" --driver sqlite --path ./app.db
+  sql-x --interactive --connection prod
   sql-x update.sql --allow-write --connection prod
   sql-x query.sql --connection prod --host 10.0.0.8 --output result.json --format json
 `
@@ -121,6 +133,7 @@ func Parse(args []string) (*Options, error) {
 	fs.SortFlags = false
 
 	fs.StringVarP(&opts.Execute, "execute", "e", "", "直接执行命令行指定的 SQL")
+	fs.BoolVarP(&opts.Interactive, "interactive", "i", false, "进入交互模式")
 	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "允许执行写操作")
 
 	fs.StringVarP(&opts.ConfigPath, "config", "c", "", "配置文件路径")
@@ -187,10 +200,12 @@ func Parse(args []string) (*Options, error) {
 	switch {
 	case opts.HasSQLFile && opts.ExecuteSet:
 		return nil, fmt.Errorf("SQL 文件与 --execute 只能提供一个")
-	case !opts.HasSQLFile && !opts.ExecuteSet:
-		return nil, fmt.Errorf("必须提供一个 SQL 文件（使用 - 从标准输入读取）或 --execute <SQL>")
+	case opts.Interactive && (opts.HasSQLFile || opts.ExecuteSet):
+		return nil, fmt.Errorf("--interactive 不能与 SQL 文件或 --execute 同时使用")
 	}
 
+	// 三者都未提供时不在这里报错：由 app 根据标准输入是否为终端决定进入
+	// 交互模式还是报告用法错误，避免破坏管道脚本的既有行为。
 	return opts, nil
 }
 

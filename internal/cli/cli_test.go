@@ -18,7 +18,7 @@ func TestParseDefaultsAndSQLSource(t *testing.T) {
 	if !opts.HasSQLFile || opts.SQLFile != "query.sql" || opts.ExecuteSet {
 		t.Fatalf("SQL 文件参数解析不符合预期：%+v", opts)
 	}
-	if opts.AllowWrite || opts.ConfigPathSet || opts.ConnectionSet || opts.DriverSet || opts.FormatSet || opts.OutputSet || opts.NoHeader {
+	if opts.AllowWrite || opts.Interactive || opts.ConfigPathSet || opts.ConnectionSet || opts.DriverSet || opts.FormatSet || opts.OutputSet || opts.NoHeader {
 		t.Fatalf("默认选项不应被标记为已设置：%+v", opts)
 	}
 
@@ -59,6 +59,36 @@ func TestParseDefaultsAndSQLSource(t *testing.T) {
 	if opts.Driver != "sqlite" || !opts.DriverSet || opts.Path != "./app.db" || opts.Format != "json" {
 		t.Fatalf("位置参数后的选项解析不符合预期：%+v", opts)
 	}
+
+	for _, args := range [][]string{{"-i"}, {"--interactive"}} {
+		opts, err = Parse(args)
+		if err != nil {
+			t.Fatalf("Parse(%v) 返回错误：%v", args, err)
+		}
+		if !opts.Interactive || opts.HasSQLFile || opts.ExecuteSet {
+			t.Fatalf("交互模式参数解析不符合预期：%+v", opts)
+		}
+	}
+
+	// 交互模式也可以与连接选项组合使用。
+	opts, err = Parse([]string{"-i", "--connection", "prod", "--format", "csv"})
+	if err != nil || !opts.Interactive || !opts.ConnectionSet || !opts.FormatSet {
+		t.Fatalf("交互模式组合选项解析不符合预期：opts=%+v err=%v", opts, err)
+	}
+}
+
+func TestParseNoSQLSourceIsDeferredToApp(t *testing.T) {
+	t.Parallel()
+
+	// Parse 不要求必须提供 SQL 输入，由 app 根据 stdin 是否为终端决定交互模式
+	// 或用法错误。
+	opts, err := Parse(nil)
+	if err != nil {
+		t.Fatalf("无 SQL 输入时 Parse 不应报错：%v", err)
+	}
+	if opts.HasSQLFile || opts.ExecuteSet || opts.Interactive {
+		t.Fatalf("无 SQL 输入时不应标记任何输入来源：%+v", opts)
+	}
 }
 
 func TestParseSQLSourceConflicts(t *testing.T) {
@@ -69,9 +99,10 @@ func TestParseSQLSourceConflicts(t *testing.T) {
 		args     []string
 		contains string
 	}{
-		{"没有输入", nil, "必须提供一个 SQL 文件"},
 		{"文件和执行参数同时提供", []string{"query.sql", "-e", "SELECT 1"}, "只能提供一个"},
 		{"执行参数在前文件在后", []string{"-e", "SELECT 1", "query.sql"}, "只能提供一个"},
+		{"文件和交互模式同时提供", []string{"query.sql", "-i"}, "--interactive 不能"},
+		{"执行参数和交互模式同时提供", []string{"-e", "SELECT 1", "-i"}, "--interactive 不能"},
 		{"多个 SQL 文件", []string{"a.sql", "b.sql"}, "只能提供一个 SQL 文件"},
 		{"空执行参数也属于已提供", []string{"-e", ""}, ""},
 	}
@@ -196,12 +227,17 @@ func TestHelpAndVersion(t *testing.T) {
 
 	help := HelpText()
 	for _, flagName := range []string{
-		"--execute", "--allow-write", "--config", "--connection", "--driver", "--host", "--port",
+		"--execute", "--interactive", "--allow-write", "--config", "--connection", "--driver", "--host", "--port",
 		"--user", "--password", "--database", "--path", "--tls-mode", "--tls-ca", "--connect-timeout",
 		"--format", "--output", "--no-header", "--help", "--version", "SQL_X_CONFIG",
 	} {
 		if !strings.Contains(help, flagName) {
 			t.Errorf("帮助文本缺少 %s", flagName)
+		}
+	}
+	for _, want := range []string{"交互模式", `\q`, "~/.sql-x_history", "不支持 --output"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("帮助文本缺少交互模式说明 %q", want)
 		}
 	}
 }
