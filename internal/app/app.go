@@ -71,8 +71,12 @@ func run(
 		fmt.Fprintf(stderr, "错误：%v\n使用 sql-x --help 查看用法。\n", err)
 		return ExitUsage
 	}
+	if interactive && plan.Format != output.FormatTable {
+		fmt.Fprint(stderr, "错误：交互模式只支持 table 输出格式，其他格式请使用非交互模式\n使用 sql-x --help 查看用法。\n")
+		return ExitUsage
+	}
 	if interactive {
-		return runInteractive(ctx, opts, plan, stdin, stdout, stderr, getenv, autoCandidates)
+		return runInteractive(ctx, opts, stdin, stdout, stderr, getenv, autoCandidates)
 	}
 
 	// SQL 输入校验和只读检查都在建立数据库连接之前完成。

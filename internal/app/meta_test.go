@@ -26,7 +26,7 @@ func prepareSQLiteDatabase(t *testing.T, path string, statements ...string) {
 	}
 }
 
-func TestInteractiveMetaSQLiteCatalogAndFormat(t *testing.T) {
+func TestInteractiveMetaSQLiteCatalogAndTable(t *testing.T) {
 	t.Parallel()
 
 	dbPath := filepath.Join(t.TempDir(), "app.db")
@@ -47,37 +47,41 @@ func TestInteractiveMetaSQLiteCatalogAndFormat(t *testing.T) {
 		"\\indexes\n" +
 		"\\format json\n" +
 		"\\tables user*\n" +
-		"\\format\n" +
-		"\\format yaml\n" +
-		"\\tables\n" +
 		"\\describe missing\n" +
 		"SELECT 7 AS still_alive;\n"
 	got := runTest(t, []string{
-		"-i", "--format", "csv", "--driver", "sqlite", "--path", dbPath,
+		"-i", "--driver", "sqlite", "--path", dbPath,
 	}, input, nil, nil)
 	if got.code != ExitSuccess {
 		t.Fatalf("交互模式退出码 = %d，stderr=%q", got.code, got.stderr)
 	}
 
 	for _, want := range []string{
-		"schema,name\nmain,logs\nmain,users\n",
-		"schema,name\nmain,user_names\n",
-		"name,owner\nmain,\n",
-		"name,current\nmain,true\n",
-		"position,column,type,nullable,default,primary_key\n1,id,INTEGER,true,,true\n2,name,TEXT,false,'x',false\n3,email,TEXT,true,,false\n",
-		"position,column,type,nullable,default,primary_key\n1,name,TEXT,true,,false\n",
-		"schema,table,name,unique,primary,columns\nmain,users,idx_users_name,false,false,name\nmain,users,sqlite_autoindex_users_1,true,false,email\n",
-		`[{"schema":"main","name":"users"}]`,
-		`"still_alive"`,
+		"| schema | name  |",
+		"| main   | logs  |",
+		"| main   | users |",
+		"| schema | name       |",
+		"| main   | user_names |",
+		"| name | owner |",
+		"| main |       |",
+		"| name | current |",
+		"| main | true    |",
+		"| position | column | type    | nullable | default | primary_key |",
+		"| 1        | id     | INTEGER | true     | NULL    | true        |",
+		"| 2        | name   | TEXT    | false    | 'x'",
+		"| 3        | email  | TEXT    | true     | NULL    | false       |",
+		"| 1        | name   | TEXT | true     | NULL    | false       |",
+		"| idx_users_name",
+		"| sqlite_autoindex_users_1",
+		"| main   | users |",
+		"| still_alive |",
 	} {
 		if !strings.Contains(got.stdout, want) {
 			t.Errorf("stdout 缺少片段 %q：\n%s", want, got.stdout)
 		}
 	}
 	for _, want := range []string{
-		"输出格式已切换为 json",
-		"当前输出格式：json",
-		"未知的输出格式",
+		`未知元命令 \format`,
 		"未找到匹配的表或视图：missing",
 	} {
 		if !strings.Contains(got.stderr, want) {
@@ -145,21 +149,21 @@ func TestInteractiveMetaUseReconnectAndRollback(t *testing.T) {
 		"\\use :memory:\n" +
 		"\\tables\n"
 	got := runTest(t, []string{
-		"-i", "--format", "csv", "--driver", "sqlite", "--path", dbA,
+		"-i", "--driver", "sqlite", "--path", dbA,
 	}, input, nil, nil)
 	if got.code != ExitSuccess {
 		t.Fatalf("交互模式退出码 = %d，stderr=%q", got.code, got.stderr)
 	}
 
-	alphaAt := strings.Index(got.stdout, "main,alpha")
-	betaAt := strings.Index(got.stdout, "main,beta")
+	alphaAt := strings.Index(got.stdout, "| main   | alpha |")
+	betaAt := strings.Index(got.stdout, "| main   | beta |")
 	if alphaAt < 0 || betaAt < 0 || alphaAt >= betaAt {
 		t.Fatalf("切换前后的表列表不符合预期：%q", got.stdout)
 	}
-	if strings.Count(got.stdout, "main,beta") != 2 {
+	if strings.Count(got.stdout, "| main   | beta |") != 2 {
 		t.Fatalf("切换成功及后续失败后都应保留 beta 数据库：%q", got.stdout)
 	}
-	if strings.Contains(got.stdout, "main,missing") {
+	if strings.Contains(got.stdout, "missing") {
 		t.Fatalf("不存在的文件不应被打开：%q", got.stdout)
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
@@ -213,20 +217,21 @@ connections:
 		"\\tables\n" +
 		"\\connections\n"
 	got := runTest(t, []string{
-		"-i", "--config", configPath, "--connection", "alpha", "--format", "csv",
+		"-i", "--config", configPath, "--connection", "alpha",
 	}, input, nil, nil)
 	if got.code != ExitSuccess {
 		t.Fatalf("交互模式退出码 = %d，stderr=%q", got.code, got.stderr)
 	}
 	for _, want := range []string{
-		"name,current,target\nalpha,true,sqlite:" + dbA + "\nbeta,false,sqlite:" + dbB + "\nbroken,false,（配置无效）\n",
-		"main,alpha_table",
-		"main,beta_table",
+		"| alpha  | true    | sqlite:" + dbA,
+		"| beta   | false   | sqlite:" + dbB,
+		"| broken | false   | （配置无效）",
+		"alpha_table",
+		"beta_table",
 		"连接名：beta\n",
 		"文件：" + dbB,
 		"已切换到连接 beta",
 		"已切换到连接 alpha",
-		"name,current,target\nalpha,true,",
 	} {
 		if !strings.Contains(got.stdout+got.stderr, want) {
 			t.Errorf("输出缺少片段 %q：\nstdout=%s\nstderr=%s", want, got.stdout, got.stderr)
@@ -238,7 +243,7 @@ connections:
 	if !strings.Contains(got.stderr, `未找到连接 "missing"`) {
 		t.Errorf("切换到不存在的连接应报错：%q", got.stderr)
 	}
-	if strings.Count(got.stdout, "main,beta_table") != 2 {
+	if strings.Count(got.stdout, "beta_table") != 2 {
 		t.Errorf("连接失败前后都应保留 beta 数据库：%q", got.stdout)
 	}
 }
@@ -247,12 +252,12 @@ func TestInteractiveMetaWithoutConfigFile(t *testing.T) {
 	t.Parallel()
 
 	got := runTest(t, []string{
-		"-i", "--format", "csv", "--driver", "sqlite", "--path", ":memory:",
+		"-i", "--driver", "sqlite", "--path", ":memory:",
 	}, "\\connections\n\\connect other\nSELECT 1 AS ok;\n", nil, nil)
 	if got.code != ExitSuccess {
 		t.Fatalf("无配置文件时交互会话应继续运行：%+v", got)
 	}
-	if !strings.Contains(got.stdout, "name,current,target\n") || !strings.Contains(got.stdout, "ok\n1\n") {
+	if !strings.Contains(got.stdout, "| name | current | target |") || !strings.Contains(got.stdout, "| ok |") || !strings.Contains(got.stdout, "| 1  |") {
 		t.Fatalf("无配置文件时连接列表应为空且后续 SQL 应执行：%q", got.stdout)
 	}
 	if !strings.Contains(got.stderr, "未加载配置文件") {

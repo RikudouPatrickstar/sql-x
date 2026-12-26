@@ -54,12 +54,11 @@ func stdinIsTerminal(stdin io.Reader) bool {
 	return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
 }
 
-// interactiveSession 保存交互会话期间可变的状态。SQL 执行、元命令切换连接和
-// 切换输出格式都通过同一个实例更新，避免闭包捕获启动时的固定连接。
+// interactiveSession 保存交互会话期间可变的状态。SQL 执行和元命令切换连接
+// 都通过同一个实例更新，避免闭包捕获启动时的固定连接。
 type interactiveSession struct {
 	conn       db.Connection
 	settings   *config.Settings
-	plan       output.Plan
 	allowWrite bool
 	stdout     io.Writer
 	stderr     io.Writer
@@ -68,6 +67,11 @@ type interactiveSession struct {
 	pagerMode pagerMode
 	stdinTTY  bool
 	stdoutTTY bool
+}
+
+// interactivePlan 返回交互模式固定使用的表格输出计划。
+func interactivePlan() output.Plan {
+	return output.Plan{Format: output.FormatTable, IncludeHeader: true}
 }
 
 // applySettings 在成功切换连接后更新设置和提示符。
@@ -96,7 +100,6 @@ func (s *interactiveSession) replaceConnection(newConn db.Connection, settings *
 func runInteractive(
 	ctx context.Context,
 	opts *cli.Options,
-	plan output.Plan,
 	stdin io.Reader,
 	stdout, stderr io.Writer,
 	getenv func(string) string,
@@ -114,7 +117,6 @@ func runInteractive(
 	state := &interactiveSession{
 		conn:       conn,
 		settings:   settings,
-		plan:       plan,
 		allowWrite: opts.AllowWrite,
 		stdout:     stdout,
 		stderr:     stderr,
@@ -194,7 +196,7 @@ func (s *interactiveSession) handleStatement(ctx context.Context, rawSQL string)
 	if usePager {
 		return
 	}
-	if err := writeResult(result, s.plan, s.stdout, s.stderr); err != nil {
+	if err := writeResult(result, interactivePlan(), s.stdout, s.stderr); err != nil {
 		fmt.Fprintf(s.stderr, "错误：%v\n", err)
 	}
 }
@@ -216,18 +218,16 @@ func (s *interactiveSession) executePagedStatement(stmtCtx context.Context, sqlT
 			result.HasRowsAffected = true
 		}
 		_ = cursor.Close()
-		if writeErr := writeResult(result, s.plan, s.stdout, s.stderr); writeErr != nil {
+		if writeErr := writeResult(result, interactivePlan(), s.stdout, s.stderr); writeErr != nil {
 			fmt.Fprintf(s.stderr, "错误：%v\n", writeErr)
 		}
 		return nil
 	}
 
 	outcome, runErr := pager.Run(pager.Config{
-		Source:        cursor,
-		Format:        s.plan.Format,
-		IncludeHeader: s.plan.IncludeHeader,
-		Context:       stmtCtx,
-		Cancel:        cancelQuery,
+		Source:  cursor,
+		Context: stmtCtx,
+		Cancel:  cancelQuery,
 	})
 	if runErr != nil {
 		// 初始化终端失败时游标尚未被读取，回退到原来的完整输出路径。
@@ -235,7 +235,7 @@ func (s *interactiveSession) executePagedStatement(stmtCtx context.Context, sqlT
 		if drainErr != nil {
 			return drainErr
 		}
-		if writeErr := writeResult(result, s.plan, s.stdout, s.stderr); writeErr != nil {
+		if writeErr := writeResult(result, interactivePlan(), s.stdout, s.stderr); writeErr != nil {
 			fmt.Fprintf(s.stderr, "错误：%v\n", writeErr)
 		}
 		return nil
@@ -244,7 +244,7 @@ func (s *interactiveSession) executePagedStatement(stmtCtx context.Context, sqlT
 		return stmtCtx.Err()
 	}
 	if outcome.Direct != nil {
-		if writeErr := writeResult(outcome.Direct, s.plan, s.stdout, s.stderr); writeErr != nil {
+		if writeErr := writeResult(outcome.Direct, interactivePlan(), s.stdout, s.stderr); writeErr != nil {
 			fmt.Fprintf(s.stderr, "错误：%v\n", writeErr)
 		}
 		return nil

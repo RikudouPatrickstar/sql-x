@@ -12,7 +12,6 @@ import (
 	"sql-x/internal/config"
 	"sql-x/internal/db"
 	"sql-x/internal/meta"
-	"sql-x/internal/output"
 	"sql-x/internal/pager"
 )
 
@@ -105,11 +104,6 @@ func (s *interactiveSession) dispatchMeta(ctx context.Context, invocation meta.I
 			return false, err
 		}
 		return false, s.metaDescribe(ctx, invocation)
-	case "format":
-		if err := validateArgCount(invocation, 0, 1); err != nil {
-			return false, err
-		}
-		return false, s.metaFormat(invocation)
 	case "pager":
 		if err := validateArgCount(invocation, 0, 1); err != nil {
 			return false, err
@@ -471,22 +465,6 @@ func (s *interactiveSession) metaDescribe(ctx context.Context, invocation meta.I
 	})
 }
 
-// metaFormat 查看或切换当前会话的输出格式。只修改内存中的 plan，不改变
-// --no-header 等启动设置，也不写配置文件。
-func (s *interactiveSession) metaFormat(invocation meta.Invocation) error {
-	if len(invocation.Args) == 0 {
-		fmt.Fprintf(s.stderr, "当前输出格式：%s\n可选格式：%s\n", s.plan.Format, strings.Join(output.FormatNames(), "、"))
-		return nil
-	}
-	format, err := output.ParseFormat(invocation.Args[0].Value)
-	if err != nil {
-		return err
-	}
-	s.plan.Format = format
-	fmt.Fprintf(s.stderr, "输出格式已切换为 %s\n", format)
-	return nil
-}
-
 // metaPager 查看或切换当前会话的分页查看器模式。
 func (s *interactiveSession) metaPager(invocation meta.Invocation) error {
 	if len(invocation.Args) == 0 {
@@ -508,23 +486,21 @@ func (s *interactiveSession) metaPager(invocation meta.Invocation) error {
 // 查看器时使用内存结果数据源，与 SQL 查询共用同一个分页界面。
 func (s *interactiveSession) writeMetaResult(ctx context.Context, result *db.Result) error {
 	if !result.HasRowSet() || !s.pagerEnabled() {
-		return writeResult(result, s.plan, s.stdout, s.stderr)
+		return writeResult(result, interactivePlan(), s.stdout, s.stderr)
 	}
 	source := newResultRowSource(result)
 	outcome, runErr := pager.Run(pager.Config{
-		Source:        source,
-		Format:        s.plan.Format,
-		IncludeHeader: s.plan.IncludeHeader,
-		Context:       ctx,
+		Source:  source,
+		Context: ctx,
 	})
 	if runErr != nil {
-		return writeResult(result, s.plan, s.stdout, s.stderr)
+		return writeResult(result, interactivePlan(), s.stdout, s.stderr)
 	}
 	if outcome.Interrupted {
 		return ctx.Err()
 	}
 	if outcome.Direct != nil {
-		return writeResult(outcome.Direct, s.plan, s.stdout, s.stderr)
+		return writeResult(outcome.Direct, interactivePlan(), s.stdout, s.stderr)
 	}
 	if outcome.Error != nil {
 		return outcome.Error

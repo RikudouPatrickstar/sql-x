@@ -92,12 +92,6 @@ var commands = []Command{
 		Details: "表名必填。省略 schema 时在用户 schema 中查找，匹配到多个对象时会要求显式指定 schema。通配符按字面字符处理，标识符含点或需区分大小写时使用双引号。Oracle 官方驱动无法读取 LONG 类型的 data_default，因此 default 列显示为 NULL。",
 	},
 	{
-		Name:    "format",
-		Usage:   `\format [格式]`,
-		Summary: "查看或切换当前会话的输出格式",
-		Details: "可选值与 --format 相同：table、csv、tsv、json、jsonl（别名 ndjson）、markdown。切换只影响本次交互会话，不会改动启动参数。",
-	},
-	{
 		Name:    "pager",
 		Usage:   `\pager [auto|on|off]`,
 		Summary: "查看或切换交互模式的分页查看器",

@@ -2,7 +2,6 @@ package pager
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"sql-x/internal/db"
-	"sql-x/internal/output"
 )
 
 type sliceSource struct {
@@ -252,7 +250,6 @@ func TestRunTableEndLoadsAllAndKeepsHeaderFixed(t *testing.T) {
 	sim := newSimulationScreen(t, 60, 12)
 	resultCh, capture := startPager(t, sim, Config{
 		Source:      source,
-		Format:      output.FormatTable,
 		sampleLimit: 20,
 	})
 
@@ -315,7 +312,6 @@ func TestRunTableHorizontalScrollKeepsHeaderAligned(t *testing.T) {
 	sim := newSimulationScreen(t, 24, 8)
 	resultCh, capture := startPager(t, sim, Config{
 		Source: source,
-		Format: output.FormatTable,
 	})
 
 	initial := waitForFrame(t, capture, "首屏表格", func(lines []string) bool {
@@ -360,47 +356,6 @@ func TestRunTableHorizontalScrollKeepsHeaderAligned(t *testing.T) {
 	}
 }
 
-func TestRunCSVKeepsHeaderFixedAndWrapsLongRows(t *testing.T) {
-	t.Parallel()
-
-	longText := "abcdefghijklmnopqrrstuvwxyz012345"
-	rows := make([][]db.Value, 0, 12)
-	for i := 1; i <= 11; i++ {
-		rows = append(rows, []db.Value{db.TextValue(fmt.Sprint(i)), db.TextValue("short")})
-	}
-	rows = append(rows, []db.Value{db.TextValue("12"), db.TextValue(longText)})
-	source := newSliceSource([]string{"id", "text"}, rows)
-	sim := newSimulationScreen(t, 20, 8)
-	resultCh, capture := startPager(t, sim, Config{
-		Source:        source,
-		Format:        output.FormatCSV,
-		IncludeHeader: true,
-		sampleLimit:   1,
-	})
-	waitForFrame(t, capture, "CSV 表头", func(lines []string) bool {
-		return len(lines) > 0 && lines[0] == "id,text"
-	})
-	sim.InjectKey(tcell.KeyEnd, 0, tcell.ModNone)
-	lines := waitForFrame(t, capture, "CSV 读到最后一行", func(lines []string) bool {
-		if len(lines) == 0 || !strings.Contains(lines[len(lines)-1], "共 12 行") {
-			return false
-		}
-		return strings.Contains(strings.Join(lines[:len(lines)-1], "\n"), "12,abcdefghijklmnopq")
-	})
-	if lines[0] != "id,text" {
-		t.Fatalf("滚动后 CSV 表头应固定在顶部：%q", lines[0])
-	}
-	body := strings.Join(lines[:len(lines)-1], "\n")
-	if !strings.Contains(body, "12,abcdefghijklmnopq") || !strings.Contains(body, "rstuvwxyz012345") {
-		t.Fatalf("超长 CSV 行应按终端宽度换行：\n%s", body)
-	}
-	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
-	outcome, err := waitPager(t, resultCh)
-	if err != nil || !outcome.Completed || outcome.Loaded != 12 {
-		t.Fatalf("退出结果不符合预期：outcome=%+v err=%v", outcome, err)
-	}
-}
-
 func TestRunSmallResultReturnsDirectWithoutFullScreen(t *testing.T) {
 	t.Parallel()
 
@@ -414,7 +369,6 @@ func TestRunSmallResultReturnsDirectWithoutFullScreen(t *testing.T) {
 	frameDrawn := false
 	outcome, err := Run(Config{
 		Source:  source,
-		Format:  output.FormatTable,
 		Screen:  sim,
 		onFrame: func() { frameDrawn = true },
 	})
@@ -451,7 +405,6 @@ func TestRunEarlyQuitCancelsAndWaitsLoader(t *testing.T) {
 	sim := newSimulationScreen(t, 40, 10)
 	resultCh, capture := startPager(t, sim, Config{
 		Source:      source,
-		Format:      output.FormatTable,
 		Cancel:      source.cancel,
 		sampleLimit: 2,
 	})

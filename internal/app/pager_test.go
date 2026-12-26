@@ -10,7 +10,6 @@ import (
 	"sql-x/internal/cli"
 	"sql-x/internal/db"
 	"sql-x/internal/meta"
-	"sql-x/internal/output"
 	"sql-x/internal/pager"
 )
 
@@ -147,15 +146,10 @@ func TestExecutePagedStatementNonRowSetWithoutPager(t *testing.T) {
 	if _, err := conn.Execute(ctx, `CREATE TABLE items (id INTEGER PRIMARY KEY)`); err != nil {
 		t.Fatalf("建表失败：%v", err)
 	}
-	plan, err := output.NewPlan("table", true, "", false, false)
-	if err != nil {
-		t.Fatalf("创建输出计划失败：%v", err)
-	}
 	var stdout, stderr bytes.Buffer
 	session := &interactiveSession{
 		conn:      conn,
 		settings:  settings,
-		plan:      plan,
 		stdout:    &stdout,
 		stderr:    &stderr,
 		pagerMode: pagerAuto,

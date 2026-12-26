@@ -20,10 +20,10 @@ type RowSource interface {
 // loaderState 管理采样之后的按需读取协程。界面通过 request 告知至少需要读到
 // 第几行。加载协程只在不足时才向数据源要下一行。
 type loaderState struct {
-	source    RowSource
-	formatter *output.ViewerFormatter
-	store     *rowStore
-	updates   chan<- struct{}
+	source  RowSource
+	layout  *output.TableLayout
+	store   *rowStore
+	updates chan<- struct{}
 
 	target   atomic.Int64
 	canceled atomic.Bool
@@ -42,22 +42,22 @@ type loaderState struct {
 // newLoaderState 创建加载状态。initialDone 表示采样阶段已经读到末尾或出错。
 func newLoaderState(
 	source RowSource,
-	formatter *output.ViewerFormatter,
+	layout *output.TableLayout,
 	store *rowStore,
 	updates chan<- struct{},
 	initialDone bool,
 	initialErr error,
 ) *loaderState {
 	state := &loaderState{
-		source:    source,
-		formatter: formatter,
-		store:     store,
-		updates:   updates,
-		done:      initialDone,
-		err:       initialErr,
-		wake:      make(chan struct{}, 1),
-		stopCh:    make(chan struct{}),
-		finished:  make(chan struct{}),
+		source:   source,
+		layout:   layout,
+		store:    store,
+		updates:  updates,
+		done:     initialDone,
+		err:      initialErr,
+		wake:     make(chan struct{}, 1),
+		stopCh:   make(chan struct{}),
+		finished: make(chan struct{}),
 	}
 	if initialDone {
 		close(state.finished)
@@ -165,7 +165,7 @@ func (l *loaderState) loop() {
 			l.finish(nil)
 			return
 		}
-		if err := l.store.Append(l.formatter.FormatRow(row)); err != nil {
+		if err := l.store.Append(l.layout.FormatRow(row)); err != nil {
 			l.finish(err)
 			return
 		}

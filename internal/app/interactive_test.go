@@ -232,12 +232,25 @@ func TestInteractiveRejectsOutputOption(t *testing.T) {
 		}
 	}
 
-	// 交互模式仍可通过 --format 选择直接写到屏幕的格式。
-	csv := runTest(t, []string{
-		"-i", "--format", "csv", "--driver", "sqlite", "--path", ":memory:",
+}
+
+func TestInteractiveOnlySupportsTableFormat(t *testing.T) {
+	t.Parallel()
+
+	for _, format := range []string{"csv", "tsv", "json", "jsonl", "markdown"} {
+		got := runTest(t, []string{
+			"-i", "--format", format, "--driver", "sqlite", "--path", ":memory:",
+		}, "SELECT 1 AS a;\n", nil, nil)
+		if got.code != ExitUsage || got.stdout != "" || !strings.Contains(got.stderr, "交互模式只支持 table") || !strings.Contains(got.stderr, "sql-x --help") {
+			t.Errorf("--format %s 应被交互模式拒绝：%+v", format, got)
+		}
+	}
+
+	table := runTest(t, []string{
+		"-i", "--format", "table", "--driver", "sqlite", "--path", ":memory:",
 	}, "SELECT 1 AS a, 2 AS b;\n", nil, nil)
-	if csv.code != ExitSuccess || csv.stdout != "a,b\n1,2\n" || csv.stderr != "返回 1 行\n" {
-		t.Fatalf("交互模式 CSV 输出不符合预期：%+v", csv)
+	if table.code != ExitSuccess || !strings.Contains(table.stdout, "| a | b |") || !strings.Contains(table.stdout, "| 1 | 2 |") || table.stderr != "返回 1 行\n" {
+		t.Fatalf("交互模式 table 输出不符合预期：%+v", table)
 	}
 }
 

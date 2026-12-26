@@ -22,7 +22,6 @@ const (
 	defaultMemoryRows  = 1000
 	tableHeaderHeight  = 3 // 顶边框 + 表头 + 分隔线
 	tableStatusLines   = 1
-	lineStatusLines    = 1
 	prefetchExtraRows  = 64
 )
 
@@ -30,10 +29,6 @@ const (
 type Config struct {
 	// Source 是需要查看的结果行来源。查看器接管其关闭操作。
 	Source RowSource
-	// Format 是当前会话的输出格式。
-	Format output.Format
-	// IncludeHeader 对应 --no-header，仅影响 CSV/TSV 的固定表头。
-	IncludeHeader bool
 	// Context 是父上下文，取消时查看器退出。可为 nil。
 	Context context.Context
 	// Cancel 用于取消底层查询，用户提前退出时调用以解除数据源阻塞。
@@ -59,7 +54,7 @@ type Outcome struct {
 	// Interrupted 表示查看器因父上下文取消而退出。
 	Interrupted bool
 	// Direct 非空表示结果已完整读完且能在终端内完整显示，未进入全屏查看器，
-	// 调用方应按原输出格式直接写出该结果。
+	// 调用方应按普通表格直接写出该结果。
 	Direct *db.Result
 }
 
@@ -71,7 +66,7 @@ type sampleResult struct {
 
 // Run 启动全屏查看器并阻塞到用户退出、读完并退出或父上下文取消。如果采样阶段
 // 已经读完整个结果且能在终端内完整显示，则不进入全屏，返回带 Direct 的结果
-// 供调用方按原格式输出。
+// 供调用方按普通表格输出。
 func Run(cfg Config) (Outcome, error) {
 	if cfg.Source == nil {
 		return Outcome{}, fmt.Errorf("分页查看器缺少数据源")
@@ -91,16 +86,12 @@ func Run(cfg Config) (Outcome, error) {
 		cancelAndClose(cfg)
 		return Outcome{Loaded: len(sample.rows), Interrupted: true}, nil
 	}
-	formatter, err := output.NewViewerFormatter(cfg.Format, cfg.IncludeHeader, columns, sample.rows)
-	if err != nil {
-		cancelAndClose(cfg)
-		return Outcome{Loaded: len(sample.rows), Error: err}, nil
-	}
+	layout := output.NewTableLayout(columns, sample.rows, output.DefaultMaxColumnWidth)
 
 	width, height := terminalDimensions(cfg)
 	if sample.done && sample.err == nil {
 		direct := &db.Result{Columns: columns, Rows: sample.rows}
-		if fitsScreen(direct, cfg.Format, cfg.IncludeHeader, width, height) {
+		if fitsScreen(direct, width, height) {
 			cancelAndClose(cfg)
 			return Outcome{Loaded: len(sample.rows), Completed: true, Direct: direct}, nil
 		}
@@ -108,6 +99,7 @@ func Run(cfg Config) (Outcome, error) {
 
 	screen := cfg.Screen
 	if screen == nil {
+		var err error
 		screen, err = tcell.NewScreen()
 		if err != nil {
 			return Outcome{}, fmt.Errorf("初始化全屏查看器失败：%w", err)
@@ -150,7 +142,7 @@ func Run(cfg Config) (Outcome, error) {
 	if viewer.width <= 0 || viewer.height <= 0 {
 		viewer.width, viewer.height = width, height
 	}
-	viewer.handleSample(sample, formatter)
+	viewer.handleSample(sample, layout)
 	if cfg.onReady != nil {
 		cfg.onReady()
 	}
@@ -212,14 +204,14 @@ func terminalDimensions(cfg Config) (int, int) {
 	return 80, 24
 }
 
-// fitsScreen 判断按原格式渲染的结果能否在当前终端内完整显示，并为状态摘要和
+// fitsScreen 判断按普通表格渲染的结果能否在当前终端内完整显示，并为状态摘要和
 // 下一条提示符预留两行。
-func fitsScreen(result *db.Result, format output.Format, includeHeader bool, width, height int) bool {
+func fitsScreen(result *db.Result, width, height int) bool {
 	if width < 1 || height <= 2 {
 		return false
 	}
 	var buffer bytes.Buffer
-	plan := output.Plan{Format: format, IncludeHeader: includeHeader}
+	plan := output.Plan{Format: output.FormatTable, IncludeHeader: true}
 	if err := output.WriteResult(&buffer, result, plan); err != nil {
 		return false
 	}
@@ -229,7 +221,12 @@ func fitsScreen(result *db.Result, format output.Format, includeHeader bool, wid
 	}
 	lines := 0
 	for _, line := range strings.Split(text, "\n") {
-		lines += len(output.WrapDisplayWidth(line, width))
+		display := runewidth.StringWidth(line)
+		wrapped := 1
+		if display > width {
+			wrapped = (display + width - 1) / width
+		}
+		lines += wrapped
 		if lines+2 > height {
 			return false
 		}
@@ -265,17 +262,16 @@ type viewer struct {
 	width  int
 	height int
 
-	formatter *output.ViewerFormatter
-	store     *rowStore
-	loader    *loaderState
-	updates   chan struct{}
+	layout  *output.TableLayout
+	store   *rowStore
+	loader  *loaderState
+	updates chan struct{}
 
 	parentCanceled bool
 	quit           bool
 	jumpToEnd      bool
 
 	topRow  int
-	topLine int
 	leftCol int
 
 	visibleStart int
@@ -331,7 +327,7 @@ func (v *viewer) handleKey(ev *tcell.EventKey) {
 		v.quit = true
 		return
 	}
-	if v.formatter == nil {
+	if v.layout == nil {
 		return
 	}
 
@@ -376,38 +372,8 @@ func (v *viewer) handleKey(ev *tcell.EventKey) {
 	}
 }
 
-func (v *viewer) tableMode() bool {
-	return v.formatter != nil && v.formatter.TableLayout() != nil
-}
-
-func (v *viewer) lineHeaderLines(width int) []string {
-	if v.formatter == nil {
-		return nil
-	}
-	var lines []string
-	for _, header := range v.formatter.HeaderLines() {
-		lines = append(lines, output.WrapDisplayWidth(header, width)...)
-	}
-	maxHeader := v.height - 1 - lineStatusLines
-	if maxHeader < 0 {
-		maxHeader = 0
-	}
-	if len(lines) > maxHeader {
-		lines = lines[:maxHeader]
-	}
-	return lines
-}
-
 func (v *viewer) viewportHeight() int {
-	if v.tableMode() {
-		height := v.height - tableHeaderHeight - tableStatusLines
-		if height < 1 {
-			height = 1
-		}
-		return height
-	}
-	headerHeight := len(v.lineHeaderLines(v.width))
-	height := v.height - headerHeight - lineStatusLines
+	height := v.height - tableHeaderHeight - tableStatusLines
 	if height < 1 {
 		height = 1
 	}
@@ -472,7 +438,6 @@ func (v *viewer) clampView() {
 	total := v.store.Len()
 	if total == 0 {
 		v.topRow = 0
-		v.topLine = 0
 		return
 	}
 	if v.topRow >= total {
@@ -481,50 +446,23 @@ func (v *viewer) clampView() {
 	if v.topRow < 0 {
 		v.topRow = 0
 	}
-	if v.tableMode() {
-		v.topLine = 0
-		if maxTop := v.tableMaxTop(total); v.topRow > maxTop {
-			v.topRow = maxTop
-		}
-		return
+	if maxTop := v.tableMaxTop(total); v.topRow > maxTop {
+		v.topRow = maxTop
 	}
-	lines := len(output.WrapDisplayWidth(v.rowText(v.topRow), v.width))
-	if v.topLine >= lines {
-		v.topLine = lines - 1
-	}
-	if v.topLine < 0 {
-		v.topLine = 0
-	}
-}
-
-func (v *viewer) rowText(index int) string {
-	row := v.store.Get(index)
-	if len(row) == 0 {
-		return ""
-	}
-	return row[0]
 }
 
 func (v *viewer) moveUp(delta int) {
 	if delta <= 0 {
 		return
 	}
-	if v.tableMode() {
-		v.moveRows(-delta)
-		return
-	}
-	v.moveVisual(-delta)
+	v.moveRows(-delta)
 }
 
 func (v *viewer) moveDown(delta int) {
 	if delta <= 0 {
 		return
 	}
-	if v.tableMode() {
-		v.moveRows(delta)
-		return
-	}
-	v.moveVisual(delta)
+	v.moveRows(delta)
 }
 
 func (v *viewer) moveRows(delta int) {
@@ -545,55 +483,11 @@ func (v *viewer) moveRows(delta int) {
 		next = maxTop
 	}
 	v.topRow = next
-	v.topLine = 0
-	v.ensureLoad()
-}
-
-func (v *viewer) moveVisual(delta int) {
-	total := v.store.Len()
-	if total == 0 {
-		v.ensureLoad()
-		return
-	}
-	if delta > 0 {
-		remaining := delta
-		for remaining > 0 && v.topRow < total {
-			lines := len(output.WrapDisplayWidth(v.rowText(v.topRow), v.width))
-			if v.topLine+remaining < lines {
-				v.topLine += remaining
-				break
-			}
-			remaining -= lines - v.topLine
-			if v.topRow+1 >= total {
-				v.topLine = lines - 1
-				break
-			}
-			v.topRow++
-			v.topLine = 0
-		}
-	} else {
-		remaining := -delta
-		for remaining > 0 {
-			if v.topLine >= remaining {
-				v.topLine -= remaining
-				break
-			}
-			remaining -= v.topLine
-			if v.topRow == 0 {
-				v.topLine = 0
-				break
-			}
-			v.topRow--
-			lines := len(output.WrapDisplayWidth(v.rowText(v.topRow), v.width))
-			v.topLine = lines
-		}
-	}
 	v.ensureLoad()
 }
 
 func (v *viewer) goTop() {
 	v.topRow = 0
-	v.topLine = 0
 	v.ensureLoad()
 }
 
@@ -612,44 +506,13 @@ func (v *viewer) goEnd() {
 func (v *viewer) applyJumpToEnd() {
 	if v.store == nil || v.store.Len() == 0 {
 		v.topRow = 0
-		v.topLine = 0
 		return
 	}
-	total := v.store.Len()
-	if v.tableMode() {
-		v.topRow = v.tableMaxTop(total)
-		v.topLine = 0
-		return
-	}
-	height := v.viewportHeight()
-	last := total - 1
-	lastLines := len(output.WrapDisplayWidth(v.rowText(last), v.width))
-	if lastLines >= height {
-		v.topRow = last
-		v.topLine = lastLines - height
-		return
-	}
-	// 末行不足一屏时把前面的行也纳入画面，尽量填满整个数据视口。
-	remaining := height - lastLines
-	row := last
-	for row > 0 && remaining > 0 {
-		previous := row - 1
-		lines := len(output.WrapDisplayWidth(v.rowText(previous), v.width))
-		if lines <= remaining {
-			remaining -= lines
-			row = previous
-			continue
-		}
-		v.topRow = previous
-		v.topLine = lines - remaining
-		return
-	}
-	v.topRow = row
-	v.topLine = 0
+	v.topRow = v.tableMaxTop(v.store.Len())
 }
 
 func (v *viewer) scrollLeft(delta int) {
-	if !v.tableMode() || len(v.columns) == 0 {
+	if len(v.columns) == 0 {
 		return
 	}
 	next := v.leftCol + delta
@@ -662,8 +525,8 @@ func (v *viewer) scrollLeft(delta int) {
 	v.leftCol = next
 }
 
-func (v *viewer) handleSample(res sampleResult, formatter *output.ViewerFormatter) {
-	v.formatter = formatter
+func (v *viewer) handleSample(res sampleResult, layout *output.TableLayout) {
+	v.layout = layout
 	if width, height := v.screen.Size(); width > 0 && height > 0 {
 		v.width, v.height = width, height
 	}
@@ -676,7 +539,7 @@ func (v *viewer) handleSample(res sampleResult, formatter *output.ViewerFormatte
 	v.store = store
 	storeErr := error(nil)
 	for _, row := range res.rows {
-		if err := store.Append(formatter.FormatRow(row)); err != nil {
+		if err := store.Append(layout.FormatRow(row)); err != nil {
 			storeErr = err
 			break
 		}
@@ -687,7 +550,7 @@ func (v *viewer) handleSample(res sampleResult, formatter *output.ViewerFormatte
 		done = true
 		doneErr = storeErr
 	}
-	v.loader = newLoaderState(v.cfg.Source, formatter, store, v.updates, done, doneErr)
+	v.loader = newLoaderState(v.cfg.Source, layout, store, v.updates, done, doneErr)
 	v.loader.start()
 
 	v.clampView()
@@ -713,17 +576,12 @@ func (v *viewer) draw() {
 	v.visibleStart = 0
 	v.visibleEnd = 0
 
-	if v.formatter == nil || v.store == nil {
+	if v.layout == nil || v.store == nil {
 		v.showFrame()
 		return
 	}
 
-	var columnInfo string
-	if v.tableMode() {
-		columnInfo = v.drawTable()
-	} else {
-		v.drawLines()
-	}
+	columnInfo := v.drawTable()
 	v.drawStatus(v.statusText(columnInfo))
 	v.showFrame()
 }
@@ -736,7 +594,7 @@ func (v *viewer) showFrame() {
 }
 
 func (v *viewer) drawTable() string {
-	layout := v.formatter.TableLayout()
+	layout := v.layout
 	widths := layout.Widths
 	cols := visibleColumns(widths, v.width, v.leftCol)
 	if len(cols) == 0 {
@@ -791,55 +649,6 @@ func (v *viewer) drawTable() string {
 		return fmt.Sprintf("列 %d/%d", cols[0]+1, len(widths))
 	}
 	return fmt.Sprintf("列 %d-%d/%d", cols[0]+1, cols[len(cols)-1]+1, len(widths))
-}
-
-func (v *viewer) drawLines() {
-	headerLines := v.lineHeaderLines(v.width)
-	style := tcell.StyleDefault.Bold(true)
-	for i, line := range headerLines {
-		v.drawText(0, i, line, style)
-	}
-	startY := len(headerLines)
-	limitY := v.height - lineStatusLines
-	total := v.store.Len()
-	y := startY
-	if total > 0 && startY < limitY {
-		if v.topRow < 0 {
-			v.topRow = 0
-		}
-		if v.topRow >= total {
-			v.topRow = total - 1
-		}
-		rowIndex := v.topRow
-		subLine := v.topLine
-		for rowIndex < total && y < limitY {
-			lines := output.WrapDisplayWidth(v.rowText(rowIndex), v.width)
-			if subLine < 0 {
-				subLine = 0
-			}
-			if subLine > len(lines) {
-				subLine = len(lines)
-			}
-			for ; subLine < len(lines) && y < limitY; subLine++ {
-				v.drawText(0, y, lines[subLine], tcell.StyleDefault)
-				if v.visibleStart == 0 {
-					v.visibleStart = rowIndex + 1
-				}
-				v.visibleEnd = rowIndex + 1
-				y++
-			}
-			rowIndex++
-			subLine = 0
-		}
-	}
-}
-
-func (v *viewer) drawText(x, y int, text string, style tcell.Style) {
-	if y < 0 || y >= v.height || x >= v.width {
-		return
-	}
-	text = runewidth.Truncate(text, v.width-x, "")
-	v.screen.PutStrStyled(x, y, text, style)
 }
 
 func (v *viewer) drawStatus(text string) {

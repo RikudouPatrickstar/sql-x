@@ -79,13 +79,14 @@ func HelpText() string {
 交互模式：
   输入以分号结束一条 SQL 语句，支持多行输入。EOF 时会先提交剩余内容再退出。
   主提示符显示当前连接名与数据库或文件，例如 sql-x[local-postgres:appdb]>。
-  \quit 退出，\help 显示元命令帮助。\tables、\describe、\use、\connect、\format
-  等命令可查看库表、切换连接或切换输出格式。只支持完整反斜杠命令，不提供缩写和点命令。
+  \quit 退出，\help 显示元命令帮助。\tables、\describe、\use、\connect
+  等命令可查看库表或切换连接。只支持完整反斜杠命令，不提供缩写和点命令。
   输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询或元命令执行期间 Ctrl+C 取消当前操作。
-  查询结果直接输出到标准输出，因此交互模式不支持 --output。
+  查询结果固定按 table 格式输出到标准输出，交互模式不支持其他 --format 取值。
+  交互模式不支持 --output。
   终端下结果使用内置全屏查看器分页显示：表头固定，↑/↓、PgUp/PgDn、Home/End、
   G 读完全部、←/→ 按列滚动，q/Esc 退出。退出后不保留全屏画面。
-  已读完且能在当前终端内完整显示的小结果直接按原格式输出，不进入全屏查看器。
+  已读完且能在当前终端内完整显示的小结果直接按表格输出，不进入全屏查看器。
   可使用 --no-pager 或在会话中用 \\pager auto|on|off 切换分页。
   终端下支持行编辑和历史记录，默认历史文件为 ~/.sql-x_history。
 
@@ -107,7 +108,7 @@ func HelpText() string {
       --connect-timeout <DURATION> 连接超时，如 10s、1m（默认 10s，范围 1s 到 1h）
 
 输出选项：
-  -f, --format <FORMAT>            table、csv、tsv、json、jsonl、markdown（默认 table，指定 --output 时默认 csv）
+  -f, --format <FORMAT>            table、csv、tsv、json、jsonl、markdown（默认 table，指定 --output 时默认 csv，交互模式仅支持 table）
   -o, --output <FILE>              输出文件，使用 - 写入标准输出（交互模式不支持）
       --no-header                  省略 CSV 或 TSV 的表头行
       --no-pager                   禁用交互模式的内置全屏分页查看器
