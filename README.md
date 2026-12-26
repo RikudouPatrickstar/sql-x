@@ -453,3 +453,7 @@ go test ./...
 ```
 
 测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据。测试按各数据库支持情况覆盖数值、布尔、字符串、二进制、日期时间、JSON 等常见类型，以及部分数据库特有类型（如 PostgreSQL 的数组/枚举、MariaDB 的 UUID/INET6、SQL Server 的 `UNIQUEIDENTIFIER` 等）。Oracle 测试数据不包含官方驱动未支持的 `XMLTYPE` 等类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestTypeCoverage`，每个数据库测试完成后立即释放容器。SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。
+
+## 开源协议
+
+本项目采用 [GNU General Public License v3.0 only](LICENSE) 授权（SPDX 标识：`GPL-3.0-only`）。
