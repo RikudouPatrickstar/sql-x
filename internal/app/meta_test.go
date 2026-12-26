@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sql-x/internal/config"
 )
 
 // runSQLSetup 用非交互模式准备测试数据库，失败时直接终止当前测试。
@@ -84,6 +86,45 @@ func TestInteractiveMetaSQLiteCatalogAndFormat(t *testing.T) {
 	}
 }
 
+func TestSwitchTargetMessage(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		settings *config.Settings
+		want     string
+	}{
+		{
+			name:     "PostgreSQL 使用数据库名",
+			settings: &config.Settings{Driver: config.DriverPostgres, Host: "127.0.0.1", Port: 55432, Database: "appdb"},
+			want:     "已切换到数据库 appdb",
+		},
+		{
+			name:     "SQLite 使用文件路径",
+			settings: &config.Settings{Driver: config.DriverSQLite, Path: "./app.db"},
+			want:     "已切换到文件 ./app.db",
+		},
+		{
+			name:     "Oracle 使用服务名",
+			settings: &config.Settings{Driver: config.DriverOracle, Database: "FREEPDB1"},
+			want:     "已切换到服务 FREEPDB1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := switchTargetMessage(tt.settings)
+			if got != tt.want {
+				t.Fatalf("switchTargetMessage() = %q，期望 %q", got, tt.want)
+			}
+			if strings.Contains(got, "://") {
+				t.Fatalf("切换提示不应包含连接串：%q", got)
+			}
+		})
+	}
+}
+
 func TestInteractiveMetaUseReconnectAndRollback(t *testing.T) {
 	t.Parallel()
 
@@ -124,7 +165,7 @@ func TestInteractiveMetaUseReconnectAndRollback(t *testing.T) {
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("\\use 不应创建不存在的 SQLite 文件，stat 错误：%v", err)
 	}
-	for _, want := range []string{"已切换目标：sqlite:" + dbB, "文件：" + dbB, "连接 sqlite:" + missing} {
+	for _, want := range []string{"已切换到文件 " + dbB, "文件：" + dbB, "连接 sqlite:" + missing} {
 		if !strings.Contains(got.stderr, want) {
 			t.Errorf("stderr 缺少 %q：\n%s", want, got.stderr)
 		}
@@ -190,6 +231,9 @@ connections:
 		if !strings.Contains(got.stdout+got.stderr, want) {
 			t.Errorf("输出缺少片段 %q：\nstdout=%s\nstderr=%s", want, got.stdout, got.stderr)
 		}
+	}
+	if strings.Contains(got.stderr, "已切换到连接 beta（") || strings.Contains(got.stderr, "已切换到连接 alpha（") {
+		t.Errorf("切换连接提示不应附带连接串：%q", got.stderr)
 	}
 	if !strings.Contains(got.stderr, `未找到连接 "missing"`) {
 		t.Errorf("切换到不存在的连接应报错：%q", got.stderr)

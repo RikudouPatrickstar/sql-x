@@ -198,7 +198,7 @@ func (s *interactiveSession) metaConnect(ctx context.Context, name string) error
 		return err
 	}
 	s.replaceConnection(newConn, newSettings)
-	fmt.Fprintf(s.stderr, "已切换到连接 %s（%s）\n", name, newSettings.Describe())
+	fmt.Fprintf(s.stderr, "已切换到连接 %s\n", name)
 	return nil
 }
 
@@ -219,8 +219,20 @@ func (s *interactiveSession) metaUse(ctx context.Context, target string) error {
 		return err
 	}
 	s.replaceConnection(newConn, &newSettings)
-	fmt.Fprintf(s.stderr, "已切换目标：%s\n", newSettings.Describe())
+	fmt.Fprintln(s.stderr, switchTargetMessage(&newSettings))
 	return nil
+}
+
+// switchTargetMessage 生成 \use 成功后的简短提示，不输出完整连接串。
+func switchTargetMessage(settings *config.Settings) string {
+	switch {
+	case settings.Driver.IsSQLite():
+		return "已切换到文件 " + settings.Path
+	case settings.Driver == config.DriverOracle:
+		return "已切换到服务 " + settings.Database
+	default:
+		return "已切换到数据库 " + settings.Database
+	}
 }
 
 // metaDatabases 列出数据库并按可选模式过滤。
