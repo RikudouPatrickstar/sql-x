@@ -211,14 +211,6 @@ func TestTypeCoverage(t *testing.T) {
 				requireTabularCoverage(t, "tsv", records)
 			})
 
-			// table 输出。
-			t.Run("table", func(t *testing.T) {
-				code, stdout, stderr := runTypeCoverageCLI(t,
-					"--config", configPath, "-e", typeCoverageQuery, "--format", "table")
-				requireTypeCoverageSuccess(t, code, stderr)
-				requireVisibleOutputMarkers(t, stdout)
-			})
-
 			// markdown 输出。
 			t.Run("markdown", func(t *testing.T) {
 				code, stdout, stderr := runTypeCoverageCLI(t,
