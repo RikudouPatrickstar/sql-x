@@ -41,7 +41,7 @@ type Config struct {
 	HistoryFile string
 	// Prompt 是缓冲为空时的主提示符；为空时使用 PrimaryPrompt。
 	Prompt string
-	// MetaHandler 处理反斜杠开头的元命令行；为 nil 时反斜杠行只报告未知命令。
+	// MetaHandler 处理反斜杠开头的元命令行；为 nil 时反斜杠行只报告未知元命令。
 	MetaHandler MetaHandler
 }
 
@@ -140,7 +140,7 @@ func (s *Session) Run(ctx context.Context, handler StatementHandler) error {
 						return nil
 					}
 				} else {
-					fmt.Fprintf(s.stderr, "错误：未知命令 %s\n", trimmed)
+					fmt.Fprintf(s.stderr, "错误：未知元命令 %s\n", trimmed)
 				}
 				continue
 			}

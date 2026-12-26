@@ -25,7 +25,7 @@
 - Windows：`amd64`、`arm64`
 - FreeBSD：`amd64`
 
-标签 `v0.1.0` 构建出的二进制版本为 `0.1.0`；手动触发时版本为 `dev-<提交前 7 位>`。
+标签 `v0.1.0` 构建出的二进制版本为 `0.1.0`，手动触发时版本为 `dev-<提交前 7 位>`。
 
 ## 构建
 
@@ -76,10 +76,10 @@ sql-x [选项] -i
 
 | 选项 | 说明 |
 | --- | --- |
-| `<SQL_FILE>` | SQL 文件路径；使用 `-` 从标准输入读取 |
+| `<SQL_FILE>` | SQL 文件路径，使用 `-` 从标准输入读取 |
 | `-e, --execute <SQL>` | 直接执行命令行 SQL |
 | `-i, --interactive` | 进入交互模式，逐条读取并执行 SQL |
-| `--allow-write` | 允许执行写操作 |
+| `--allow-write` | 允许执行写操作并跳过只读检查 |
 | `-c, --config <FILE>` | 指定配置文件 |
 | `-n, --connection <NAME>` | 使用配置中的命名连接 |
 | `-t, --driver <DRIVER>` | 数据库驱动 |
@@ -87,13 +87,13 @@ sql-x [选项] -i
 | `-P, --port <PORT>` | 数据库端口 |
 | `-u, --user <USER>` | 数据库用户名 |
 | `-p, --password <PASSWORD>` | 数据库密码 |
-| `-d, --database <NAME>` | 数据库名；Oracle 为服务名 |
+| `-d, --database <NAME>` | 数据库名，Oracle 为服务名 |
 | `--path <PATH>` | SQLite 数据库文件路径或 `:memory:` |
 | `--tls-mode <MODE>` | TLS 模式 |
 | `--tls-ca <FILE>` | 用于校验证书的 CA 文件 |
-| `--connect-timeout <DURATION>` | 连接超时，如 `10s`、`1m`；默认 `10s`，范围 `1s` 到 `1h` |
+| `--connect-timeout <DURATION>` | 连接超时，如 `10s`、`1m`，默认 `10s`，范围 `1s` 到 `1h` |
 | `-f, --format <FORMAT>` | 输出格式 |
-| `-o, --output <FILE>` | 输出文件；`-` 表示标准输出（交互模式不支持） |
+| `-o, --output <FILE>` | 输出文件，`-` 表示标准输出（交互模式不支持） |
 | `--no-header` | 省略 CSV 或 TSV 表头 |
 | `-h, --help` | 显示完整帮助 |
 | `--version` | 显示版本 |
@@ -151,18 +151,18 @@ connections:
 
 | 字段 | 说明 |
 | --- | --- |
-| `driver` | `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle`；支持常见别名，如 `pg`、`sqlite3`、`mssql` |
+| `driver` | `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle`，支持 `pg`、`sqlite3`、`mssql` 等别名 |
 | `host` | 网络数据库地址，默认 `127.0.0.1` |
 | `port` | 端口，默认：PostgreSQL `5432`、MySQL/MariaDB `3306`、SQL Server `1433`、Oracle `1521` |
 | `user` | 网络数据库必填 |
 | `password` | 密码，默认空 |
-| `database` | 网络数据库必填；Oracle 为服务名 |
+| `database` | 网络数据库必填，Oracle 为服务名 |
 | `path` | 仅 SQLite：数据库文件路径或 `:memory:`，必填 |
-| `connect_timeout` | Go duration 字符串，如 `15s`、`1m`；不接受裸数字；默认 `10s`，范围 `1s` 到 `1h` |
-| `tls.mode` | TLS 模式，默认 `prefer`；Oracle 默认 `disable` |
-| `tls.ca_file` | 自定义 CA 文件；只允许与 `verify-ca` 或 `verify-full` 一起使用，省略时使用系统根证书 |
+| `connect_timeout` | Go duration 字符串，如 `15s`、`1m`，不接受裸数字，默认 `10s`，范围 `1s` 到 `1h` |
+| `tls.mode` | TLS 模式，默认 `prefer`，Oracle 默认 `disable` |
+| `tls.ca_file` | 自定义 CA 文件，只允许与 `verify-ca` 或 `verify-full` 一起使用，省略时使用系统根证书 |
 
-YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误和非法枚举值都会报错。SQLite 连接只接受 `driver`、`path` 和可选的 `connect_timeout`，出现网络连接字段或 `tls` 会报错；网络数据库不接受 `path`。
+YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误和非法枚举值都会报错。SQLite 连接只接受 `driver`、`path` 和可选的 `connect_timeout`，出现网络连接字段或 `tls` 会报错。网络数据库不接受 `path`。
 
 ### 连接选择与优先级
 
@@ -199,9 +199,12 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 - 输入必须是合法 UTF-8，开头的 UTF-8 BOM 会被忽略。
 - 末尾的空白、分号和注释（`--`、`#` 和可嵌套的 `/* ... */`）会被移除。开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符和 PostgreSQL dollar-quoted 字符串，不会误删其中的内容。
 - 单次执行（文件、`-e`、标准输入或交互模式一次提交）只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会被拒绝。非交互模式下这些校验在建立连接前完成。
-- 默认只允许只读查询：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。写语句会在建立连接前被拒绝，并提示添加 `--allow-write`。
-- 非写入但不在只读白名单内的语句会给出针对性提示：`USE` 会提示交互模式使用 `\use`、非交互模式使用 `--database`（SQLite 使用 `--path`）；事务控制、会话级 `SET`、SQLite `PRAGMA` 赋值、`COPY` 按方向等会说明原因和可用做法。无法识别或疑似拼写错误的语句只提示支持的语句范围，不引导添加 `--allow-write`。
-- `--allow-write` 跳过只读检查。SQL Server 的 DML 走执行路径，只报告受影响行数，不输出 `OUTPUT` 子句返回的行。
+- 默认只允许只读查询：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。写语句在建立连接前被拒绝，并提示添加 `--allow-write`。
+- 不在白名单内的非写语句按类型提示：
+  - `USE` 不修改数据，但 sql-x 不跟踪会话切库。交互模式请使用 `\use`，非交互模式请使用 `--database`（SQLite 使用 `--path`）。
+  - 事务控制、`SET`、`ALTER SESSION`、SQLite `PRAGMA` 赋值和 `COPY` 会按具体语义说明原因。部分连接级设置和只读导出可添加 `--allow-write` 跳过只读检查。
+  - 无法识别或疑似拼写错误的语句只提示支持的语句范围，不提示 `--allow-write`。
+- `--allow-write` 允许写操作并跳过只读检查。SQL Server 的 DML 走执行路径，只报告受影响行数，不输出 `OUTPUT` 子句返回的行。
 - 只读检查基于词法分析，无法阻止查询调用的函数或存储过程产生副作用。需要强隔离时应使用只读数据库账号。
 
 ## 交互模式
@@ -230,18 +233,18 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 
 - 模式匹配默认不区分大小写，支持 `*` 和 `?`。用双引号或单引号包裹的部分按原样精确匹配，可表达大小写敏感、含点或含通配符的标识符，例如 `\describe "MySchema"."My.Table"`。
   - `\describe` 和 `\indexes` 的表名会把 `*` 和 `?` 按字面字符处理，不展开为通配符。
-  - 查询表、视图、索引和列结构时，省略 schema 会排除各驱动的系统 schema；显式指定 schema 时可以查询系统 schema。匹配到多个同名表或视图时会要求显式指定 schema。
+  - 查询表、视图、索引和列结构时，省略 schema 会排除各驱动的系统 schema，显式指定时可以查询系统 schema。匹配到多个同名表或视图时会要求显式指定 schema。
   - Oracle 的 `all_tab_columns.data_default` 是 LONG 类型，当前官方驱动读取时会产生协议错误，因此 Oracle 的 `\describe` 在 `default` 列显示 `NULL`。
 - `\use` 和 `\connect` 都通过重新连接完成，成功建立新连接后才替换旧连接并更新提示符，失败时保留原连接。重连不会保留服务器端临时表、会话变量等会话状态。
   - `\use` 只修改本次会话的有效目标，不改配置文件，也不改变 `--allow-write` 或当前输出格式。
   - `\connect` 总是使用配置文件中的完整目标，并清除此前 `\use` 的临时覆盖。
 - `--allow-write` 作用于整个会话，切换连接不会放宽或收紧只读限制，每条 SQL 仍重新执行检查。`\tables`、`\describe` 等元命令不需要 `--allow-write`。
 - 查询类元命令的结果写到标准输出并遵循当前输出格式。状态摘要、`\conninfo`、`\help`、`\format` 及切换提示写到 stderr。`\format` 只影响本次会话，不改变启动参数。
-- 未知元命令会提示错误并继续，不会发送给数据库。以 `.` 开头的行不是元命令，仍按普通 SQL 输入处理。`\q`、`\h`、`\l`、`\dt` 等旧写法或 psql 风格短命令会报告“未知元命令”，并提示对应的完整命令。
+- 未知元命令会提示错误并继续，不会发送给数据库。以 `.` 开头的行不是元命令，仍按普通 SQL 输入处理。已识别的旧写法（如 `\q`、`\h`、`\l`、`\dt`）会报告“未知元命令”，并提示对应的完整命令。
 - 交互会话会复用当前连接。在 SQLite `:memory:` 中建表后，后续语句可以继续访问同一内存数据库。`\use` 切换到另一个 SQLite 文件时只打开已存在的文件（`:memory:` 除外），不会因路径拼错创建空库。
 - 单条语句的语法/执行错误或只读限制错误只输出到 stderr，不退出会话。正常退出（`\quit` 或 EOF）返回退出码 `0`，即使会话中出现过单条语句错误。
 - 查询结果直接输出到标准输出，默认 `table` 格式，`--format` 可临时选择其他格式。交互模式**不支持 `--output`**（包括 `--output -`），启动时传入会报用法错误。提示符、行编辑回显、错误和状态摘要都写入 stderr，因此 `sql-x -i > out.txt` 时 stdout 文件只包含查询结果。
-- 输入阶段按 `Ctrl+C` 清空当前已输入的多行内容并回到主提示符。查询或元命令执行期间按 `Ctrl+C` 取消当前操作：查询取消后打印 `查询已取消`，元命令取消后打印 `操作已取消`，随后返回提示符，不退出会话。取消依赖各数据库驱动对上下文取消的支持；如果驱动不响应取消，可能需要等待操作自然结束。
+- 输入阶段按 `Ctrl+C` 清空当前已输入的多行内容并回到主提示符。查询或元命令执行期间按 `Ctrl+C` 取消当前操作：查询取消后打印 `查询已取消`，元命令取消后打印 `操作已取消`，随后返回提示符，不退出会话。取消依赖各数据库驱动对上下文取消的支持。如果驱动不响应取消，可能需要等待操作自然结束。
 - 终端下使用行编辑和历史记录，默认历史文件为 `~/.sql-x_history`。无法确定用户主目录时禁用历史。`Ctrl+D` 在输入行为空时退出会话。
 
 ## 输出
@@ -252,7 +255,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 | `--format FORMAT` | 指定格式输出到标准输出 |
 | `--output FILE` | 省略 `--format` 时按 `csv` 写入文件 |
 | `--format FORMAT --output FILE` | 指定格式写入文件 |
-| `--output -` | 写入标准输出；省略 `--format` 时同样按 `csv` 输出 |
+| `--output -` | 写入标准输出，省略 `--format` 时同样按 `csv` 输出 |
 | `--no-header` | 仅 `csv` 和 `tsv` 可用，省略表头行 |
 
 - 所有格式都可以写入标准输出或文件。`--output FILE` 会覆盖已有文件。交互模式禁止 `--output`，结果直接写到标准输出。

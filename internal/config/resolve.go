@@ -318,7 +318,7 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 			return nil, fmt.Errorf("tls.ca_file 不能为空")
 		}
 		if !mode.VerifiesCertificate() {
-			return nil, fmt.Errorf("tls.ca_file 只能与 verify-ca 或 verify-full 一起使用。当前 tls.mode 为 %s；如该文件继承自配置，可用 --tls-ca \"\" 清除", mode)
+			return nil, fmt.Errorf("tls.ca_file 只能与 verify-ca 或 verify-full 一起使用，当前 tls.mode 为 %s。如该文件继承自配置，可用 --tls-ca \"\" 清除", mode)
 		}
 	}
 

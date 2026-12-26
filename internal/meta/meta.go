@@ -35,7 +35,7 @@ var commands = []Command{
 		Name:    "conninfo",
 		Usage:   `\conninfo`,
 		Summary: "显示当前连接信息（不含密码）",
-		Details: "显示当前命名连接、驱动、主机、端口、数据库或文件，以及用户，不含密码。",
+		Details: "显示当前命名连接、驱动、主机、端口、数据库或文件以及用户，不含密码。",
 	},
 	{
 		Name:    "connections",
@@ -53,25 +53,25 @@ var commands = []Command{
 		Name:    "use",
 		Usage:   `\use <数据库|路径>`,
 		Summary: "在当前连接上切换数据库或 SQLite 文件",
-		Details: "通过重新连接切换到目标数据库或 SQLite 文件路径，失败时保留原连接。SQLite 只打开已存在的文件，不会创建新文件；Oracle 的目标为服务名。会清除服务器端会话状态，不改配置文件，也不改变只读设置。",
+		Details: "通过重新连接切换数据库或 SQLite 文件。SQLite 只打开已存在的文件（:memory: 除外），Oracle 使用服务名。失败时保留原连接。切换会清除服务器端会话状态，但不修改配置文件或只读设置。",
 	},
 	{
 		Name:    "databases",
 		Usage:   `\databases [模式]`,
 		Summary: "列出可切换的数据库",
-		Details: "支持 * 和 ? 通配符，默认不区分大小写。用双引号或单引号包裹的部分按原样匹配。Oracle 无法从普通会话枚举数据库，会报错并提示使用 \\use 或 \\connect。",
+		Details: "支持 * 和 ? 通配符，默认不区分大小写。用双引号或单引号包裹的部分按原样匹配。Oracle 无法枚举数据库，会报错并提示使用 \\use 或 \\connect。",
 	},
 	{
 		Name:    "schemas",
 		Usage:   `\schemas [模式]`,
 		Summary: "列出 schema",
-		Details: "支持 * 和 ? 通配符，默认不区分大小写。用双引号或单引号包裹的部分按原样匹配。MySQL 中 schema 与数据库同名。SQLite 中为 main、temp 和已附加的数据库。Oracle 中为可访问的用户。",
+		Details: "支持 * 和 ? 通配符，默认不区分大小写。用双引号或单引号包裹的部分按原样匹配。MySQL 中 schema 与数据库同名，SQLite 中为 main、temp 和已附加的数据库，Oracle 中为可访问的用户。",
 	},
 	{
 		Name:    "tables",
 		Usage:   `\tables [schema.]模式`,
 		Summary: "列出表",
-		Details: "省略 schema 时排除各驱动的系统 schema，显式指定 schema 时只查该 schema。表和 schema 支持 *、? 通配符。标识符含点或需区分大小写时使用双引号。",
+		Details: "省略 schema 时排除各驱动的系统 schema，显式指定时只查该 schema。表和 schema 支持 *、? 通配符。标识符含点或需区分大小写时使用双引号。",
 	},
 	{
 		Name:    "views",
@@ -89,7 +89,7 @@ var commands = []Command{
 		Name:    "describe",
 		Usage:   `\describe [schema.]表`,
 		Summary: "查看表或视图的列结构",
-		Details: "表名必填。省略 schema 时在用户 schema 中查找，匹配到多个对象时会要求显式指定 schema。通配符按字面字符处理，标识符含点或需区分大小写时使用双引号。Oracle 的 default 因官方驱动无法安全读取 LONG 类型的 data_default 而显示为 NULL。",
+		Details: "表名必填。省略 schema 时在用户 schema 中查找，匹配到多个对象时会要求显式指定 schema。通配符按字面字符处理，标识符含点或需区分大小写时使用双引号。Oracle 官方驱动无法读取 LONG 类型的 data_default，因此 default 列显示为 NULL。",
 	},
 	{
 		Name:    "format",

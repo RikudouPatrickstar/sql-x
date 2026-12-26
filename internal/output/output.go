@@ -54,7 +54,7 @@ func ParseFormat(raw string) (Format, error) {
 	case "markdown":
 		return FormatMarkdown, nil
 	default:
-		return "", fmt.Errorf("未知的输出格式 %q（可选值：table、csv、tsv、json、jsonl、markdown）", raw)
+		return "", fmt.Errorf("未知的输出格式 %q（可选值：table、csv、tsv、json、jsonl、ndjson、markdown）", raw)
 	}
 }
 

@@ -136,13 +136,13 @@ func TestSessionMetaHandlerContinuesWhenNotExiting(t *testing.T) {
 func TestSessionMetaLineWithoutHandlerAndDotLineAreNotMetaCommands(t *testing.T) {
 	t.Parallel()
 
-	// 未注入处理器时反斜杠行只报告未知命令，不作为 SQL 执行。
+	// 未注入处理器时反斜杠行只报告未知元命令，不作为 SQL 执行。
 	statements, stderr := collectStatements(t, "\\tables\nSELECT 1;\n")
 	if len(statements) != 1 || statements[0] != "SELECT 1;" {
 		t.Fatalf("未处理的元命令行不应作为 SQL 提交：%#v", statements)
 	}
-	if !strings.Contains(stderr, "未知命令") {
-		t.Fatalf("未注入处理器时应报告未知命令：%q", stderr)
+	if !strings.Contains(stderr, "未知元命令") {
+		t.Fatalf("未注入处理器时应报告未知元命令：%q", stderr)
 	}
 
 	// 点开头的行不是元命令，仍按普通 SQL 输入处理。

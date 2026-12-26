@@ -299,19 +299,19 @@ func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 		{
 			name:   "ALTER SESSION 说明会话状态",
 			sql:    "ALTER SESSION SET CURRENT_SCHEMA = app",
-			want:   []string{"ALTER SESSION", "不跟踪会话级状态", "跳过只读检查"},
+			want:   []string{"ALTER SESSION", "不跟踪会话状态", "跳过只读检查"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "普通 SET 区分会话参数",
 			sql:    "SET NAMES utf8mb4",
-			want:   []string{"SET", "不跟踪会话级设置", "跳过只读检查"},
+			want:   []string{"SET", "仅设置会话参数", "不跟踪会话状态", "跳过只读检查"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "MySQL 用户变量名不误判为 GLOBAL",
 			sql:    "SET @global = 1",
-			want:   []string{"不跟踪会话级设置", "跳过只读检查"},
+			want:   []string{"不跟踪会话状态", "跳过只读检查"},
 			forbid: []string{"检测到写操作", "服务器配置"},
 		},
 		{
@@ -359,7 +359,7 @@ func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 		{
 			name:   "DBCC 说明可能包含维护命令",
 			sql:    "DBCC CHECKDB",
-			want:   []string{"DBCC", "无法仅凭语句判断安全性", "跳过只读检查"},
+			want:   []string{"DBCC", "无法仅凭语句确认只读", "跳过只读检查"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
@@ -371,7 +371,7 @@ func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 		{
 			name:   "BEGIN 说明不支持显式事务",
 			sql:    "BEGIN",
-			want:   []string{"BEGIN", "事务控制语句", "不支持跨语句的显式事务"},
+			want:   []string{"BEGIN", "事务控制语句", "不支持跨语句事务"},
 			forbid: []string{"--allow-write"},
 		},
 		{
