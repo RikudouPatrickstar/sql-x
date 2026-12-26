@@ -24,7 +24,7 @@ func (s *Session) defaultReader() (lineReader, error) {
 	}
 
 	instance, err := readline.NewFromConfig(&readline.Config{
-		Prompt:          PrimaryPrompt,
+		Prompt:          s.prompt,
 		HistoryFile:     s.historyFile,
 		InterruptPrompt: "^C",
 		EOFPrompt:       "^D",

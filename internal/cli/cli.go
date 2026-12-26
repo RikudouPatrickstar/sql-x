@@ -77,6 +77,7 @@ func HelpText() string {
 
 交互模式：
   输入以分号结束一条 SQL 语句，支持多行输入；EOF 时提交剩余内容并退出。
+  主提示符显示当前连接名或数据库名，例如 sql-x[local-postgres]>。
   \q、\quit、.quit、.exit 退出；\h、\?、.help 显示交互帮助。
   输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询执行期间 Ctrl+C 取消当前查询。
   查询结果直接输出到屏幕（标准输出），因此交互模式不支持 --output。

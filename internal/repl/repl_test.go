@@ -220,6 +220,39 @@ func TestSessionInterruptClearsBufferAndContinues(t *testing.T) {
 	}
 }
 
+func TestSessionUsesConfiguredPrimaryPrompt(t *testing.T) {
+	t.Parallel()
+
+	const customPrompt = "sql-x[local-postgres]> "
+	reader := &scriptedReader{events: []scriptEvent{
+		{line: "SELECT"},
+		{err: errInterrupt},
+		{line: "SELECT 1;"},
+	}}
+	var stderr bytes.Buffer
+	var statements []string
+	session := NewSession(Config{Stderr: &stderr, Prompt: customPrompt})
+	session.readerFactory = func() (lineReader, error) { return reader, nil }
+
+	if err := session.Run(context.Background(), func(_ context.Context, rawSQL string) {
+		statements = append(statements, rawSQL)
+	}); err != nil {
+		t.Fatalf("Run() 返回错误：%v", err)
+	}
+	if len(statements) != 1 || statements[0] != "SELECT 1;" {
+		t.Fatalf("中断后应清空缓冲并继续：%#v", statements)
+	}
+	wantPrompts := []string{customPrompt, ContinuationPrompt, customPrompt, customPrompt}
+	if len(reader.prompts) != len(wantPrompts) {
+		t.Fatalf("提示符序列长度不符合预期：%#v", reader.prompts)
+	}
+	for i := range wantPrompts {
+		if reader.prompts[i] != wantPrompts[i] {
+			t.Fatalf("第 %d 个提示符 = %q，期望 %q", i, reader.prompts[i], wantPrompts[i])
+		}
+	}
+}
+
 func TestSessionEOFHandlerWithLongLine(t *testing.T) {
 	t.Parallel()
 

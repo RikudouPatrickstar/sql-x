@@ -88,7 +88,7 @@ func run(
 		}
 	}
 
-	conn, err := openConnection(ctx, opts, getenv, autoCandidates)
+	conn, _, err := openConnection(ctx, opts, getenv, autoCandidates)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
@@ -108,17 +108,18 @@ func run(
 }
 
 // openConnection 解析配置并建立数据库连接，供单次执行与交互模式复用。
+// 同时返回解析后的设置，交互模式用它生成包含连接标识的提示符。
 func openConnection(
 	ctx context.Context,
 	opts *cli.Options,
 	getenv func(string) string,
 	autoCandidates []string,
-) (db.Connection, error) {
+) (db.Connection, *config.Settings, error) {
 	settings, err := config.Resolve(opts.Overrides(), getenv, autoCandidates)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return db.Open(ctx, db.Config{
+	conn, err := db.Open(ctx, db.Config{
 		Driver:         string(settings.Driver),
 		Host:           settings.Host,
 		Port:           settings.Port,
@@ -130,6 +131,10 @@ func openConnection(
 		TLSCAFile:      settings.TLS.CAFile,
 		ConnectTimeout: settings.ConnectTimeout,
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, settings, nil
 }
 
 // writeResult 写出单条语句的结果并把状态摘要写入 stderr。

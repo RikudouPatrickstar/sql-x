@@ -35,6 +35,8 @@ type Config struct {
 	Stderr      io.Writer
 	UseReadline bool
 	HistoryFile string
+	// Prompt 是缓冲为空时的主提示符；为空时使用 PrimaryPrompt。
+	Prompt string
 }
 
 // Session 维护交互式输入循环和当前正在拼接的多行 SQL 缓冲。
@@ -43,6 +45,7 @@ type Session struct {
 	stderr      io.Writer
 	useReadline bool
 	historyFile string
+	prompt      string
 
 	// readerFactory 默认根据配置创建终端 readline 或普通 bufio 读取器；
 	// 测试可以替换它来模拟中断、EOF 等输入事件。
@@ -51,11 +54,16 @@ type Session struct {
 
 // NewSession 根据配置创建交互会话。
 func NewSession(cfg Config) *Session {
+	prompt := cfg.Prompt
+	if prompt == "" {
+		prompt = PrimaryPrompt
+	}
 	session := &Session{
 		stdin:       cfg.Stdin,
 		stderr:      cfg.Stderr,
 		useReadline: cfg.UseReadline,
 		historyFile: cfg.HistoryFile,
+		prompt:      prompt,
 	}
 	session.readerFactory = session.defaultReader
 	return session
@@ -79,6 +87,7 @@ func HelpText() string {
 
 输入以分号结束一条 SQL 语句，支持多行输入；分号后的空白和注释可以继续输入，
 未闭合的字符串、标识符、dollar-quote 或块注释会自动等待后续行。
+主提示符会显示当前连接名或数据库名，例如 sql-x[local-postgres]>。
 输入阶段按 Ctrl+C 清空当前已输入内容并回到主提示符，按 Ctrl+D 退出；
 查询执行期间按 Ctrl+C 取消当前查询并返回提示符。
 `
@@ -95,7 +104,7 @@ func (s *Session) Run(ctx context.Context, handler StatementHandler) error {
 
 	var buffer strings.Builder
 	for {
-		prompt := PrimaryPrompt
+		prompt := s.prompt
 		if strings.TrimSpace(buffer.String()) != "" {
 			prompt = ContinuationPrompt
 		}

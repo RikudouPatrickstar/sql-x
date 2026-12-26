@@ -10,11 +10,33 @@ import (
 	"github.com/mattn/go-isatty"
 
 	"sql-x/internal/cli"
+	"sql-x/internal/config"
 	"sql-x/internal/db"
 	"sql-x/internal/output"
 	"sql-x/internal/repl"
 	"sql-x/internal/sqlscan"
 )
+
+// interactivePrompt 生成包含连接标识的主提示符。优先显示配置文件中的命名
+// 连接；未使用命名连接时显示数据库名（网络数据库）或路径（SQLite）。提示符
+// 中不包含用户名、密码等凭据。
+func interactivePrompt(settings *config.Settings) string {
+	if settings == nil {
+		return repl.PrimaryPrompt
+	}
+	var label string
+	switch {
+	case settings.ConnectionName != "":
+		label = settings.ConnectionName
+	case settings.Driver.IsSQLite():
+		label = settings.Describe()
+	case settings.Database != "":
+		label = fmt.Sprintf("%s:%s", settings.Driver, settings.Database)
+	default:
+		label = settings.Describe()
+	}
+	return "sql-x[" + label + "]> "
+}
 
 // stdinIsTerminal 判断标准输入是否连接到交互式终端。测试注入的普通
 // io.Reader 视为非终端。
@@ -38,7 +60,7 @@ func runInteractive(
 	getenv func(string) string,
 	autoCandidates []string,
 ) int {
-	conn, err := openConnection(ctx, opts, getenv, autoCandidates)
+	conn, settings, err := openConnection(ctx, opts, getenv, autoCandidates)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
@@ -50,6 +72,7 @@ func runInteractive(
 		Stderr:      stderr,
 		UseReadline: stdinIsTerminal(stdin),
 		HistoryFile: repl.DefaultHistoryFile(),
+		Prompt:      interactivePrompt(settings),
 	})
 	err = session.Run(ctx, func(stmtCtx context.Context, rawSQL string) {
 		handleInteractiveStatement(stmtCtx, conn, rawSQL, plan, stdout, stderr, opts.AllowWrite)

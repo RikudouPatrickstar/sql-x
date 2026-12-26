@@ -8,7 +8,79 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"sql-x/internal/config"
 )
+
+func TestInteractivePrompt(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		settings *config.Settings
+		want     string
+	}{
+		{
+			name: "使用命名连接",
+			settings: &config.Settings{
+				Driver:         config.DriverPostgres,
+				Host:           "127.0.0.1",
+				Port:           55432,
+				User:           "app",
+				Password:       "secret-password",
+				Database:       "appdb",
+				ConnectionName: "local-postgres",
+			},
+			want: "sql-x[local-postgres]> ",
+		},
+		{
+			name: "网络数据库直连显示驱动和库名",
+			settings: &config.Settings{
+				Driver:   config.DriverMySQL,
+				Host:     "127.0.0.1",
+				Port:     53306,
+				User:     "app",
+				Password: "secret-password",
+				Database: "appdb",
+			},
+			want: "sql-x[mysql:appdb]> ",
+		},
+		{
+			name: "SQLite 内存库显示路径",
+			settings: &config.Settings{
+				Driver: config.DriverSQLite,
+				Path:   ":memory:",
+			},
+			want: "sql-x[sqlite::memory:]> ",
+		},
+		{
+			name: "SQLite 文件显示路径",
+			settings: &config.Settings{
+				Driver: config.DriverSQLite,
+				Path:   "./app.db",
+			},
+			want: "sql-x[sqlite:./app.db]> ",
+		},
+		{
+			name:     "空设置回退默认提示符",
+			settings: nil,
+			want:     "sql-x> ",
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := interactivePrompt(tt.settings)
+			if got != tt.want {
+				t.Fatalf("interactivePrompt() = %q，期望 %q", got, tt.want)
+			}
+			if strings.Contains(got, "secret-password") || strings.Contains(got, "app_pass") {
+				t.Fatalf("提示符不应包含凭据：%q", got)
+			}
+		})
+	}
+}
 
 func TestInteractiveSQLiteReusesConnection(t *testing.T) {
 	t.Parallel()
