@@ -154,7 +154,7 @@ func handleInteractiveStatement(
 		return
 	}
 	if !allowWrite {
-		if err := sqlscan.EnsureReadOnly(sqlText); err != nil {
+		if err := sqlscan.CheckReadOnly(sqlText, sqlscan.ReadOnlyOptions{Interactive: true}); err != nil {
 			fmt.Fprintf(stderr, "错误：%v\n", err)
 			return
 		}

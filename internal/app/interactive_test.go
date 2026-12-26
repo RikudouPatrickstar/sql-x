@@ -173,7 +173,7 @@ func TestInteractiveNonWriteHints(t *testing.T) {
 	if !strings.Contains(got.stdout, "| ok |") {
 		t.Fatalf("出错后应继续执行后续查询：%q", got.stdout)
 	}
-	for _, want := range []string{`\use`, "不支持跨语句事务", "无法识别的语句（SELEC）"} {
+	for _, want := range []string{`\use`, "不支持事务控制语句（BEGIN）", "无法识别的语句（SELEC），请检查拼写"} {
 		if !strings.Contains(got.stderr, want) {
 			t.Errorf("stderr 应包含 %q：%q", want, got.stderr)
 		}

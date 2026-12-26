@@ -258,11 +258,8 @@ func TestEnsureReadOnlyRejectsUnknownAndMultipleStatements(t *testing.T) {
 	t.Parallel()
 
 	err := EnsureReadOnly("SELEC 1")
-	if err == nil || !strings.Contains(err.Error(), "无法识别的语句（SELEC）") {
+	if err == nil || !strings.Contains(err.Error(), "无法识别的语句（SELEC），请检查拼写") {
 		t.Fatalf("未知语句错误不符合预期：%v", err)
-	}
-	if !strings.Contains(err.Error(), "只读模式支持") {
-		t.Fatalf("未知语句应提示只读白名单，实际：%v", err)
 	}
 	if strings.Contains(err.Error(), "--allow-write") {
 		t.Fatalf("疑似拼写错误不应提示 --allow-write，实际：%v", err)
@@ -279,141 +276,148 @@ func TestEnsureReadOnlyRejectsUnknownAndMultipleStatements(t *testing.T) {
 	}
 }
 
-// TestEnsureReadOnlyDedicatedHints 校验不在白名单内但不写数据的语句会得到
-// 分类提示，而不是一律提示添加 --allow-write。
+// TestEnsureReadOnlyDedicatedHints 校验各类拒绝提示简短且符合运行模式。
 func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name   string
-		sql    string
-		want   []string
-		forbid []string
+		name        string
+		sql         string
+		interactive bool
+		want        []string
+		forbid      []string
 	}{
 		{
-			name:   "USE 引导元命令和连接参数",
+			name:   "单次执行 USE 提示连接参数",
 			sql:    "USE appdb",
-			want:   []string{"USE", `\use`, "--database", "--path"},
-			forbid: []string{"--allow-write", "写操作"},
+			want:   []string{"USE 不受支持", "--database"},
+			forbid: []string{"--allow-write", "写操作", `\use`},
 		},
 		{
-			name:   "ALTER SESSION 说明会话状态",
+			name:        "交互模式 USE 提示元命令",
+			sql:         "USE appdb",
+			interactive: true,
+			want:        []string{"USE 不受支持", `\use <数据库名>`},
+			forbid:      []string{"--allow-write", "写操作", "--database"},
+		},
+		{
+			name:   "ALTER SESSION 不提示写操作",
 			sql:    "ALTER SESSION SET CURRENT_SCHEMA = app",
-			want:   []string{"ALTER SESSION", "不跟踪会话状态", "跳过只读检查"},
+			want:   []string{"ALTER SESSION 不受支持", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
-			name:   "普通 SET 区分会话参数",
+			name:   "普通 SET 简短提示",
 			sql:    "SET NAMES utf8mb4",
-			want:   []string{"SET", "仅设置会话参数", "不跟踪会话状态", "跳过只读检查"},
+			want:   []string{"SET 不受支持", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "MySQL 用户变量名不误判为 GLOBAL",
 			sql:    "SET @global = 1",
-			want:   []string{"不跟踪会话状态", "跳过只读检查"},
-			forbid: []string{"检测到写操作", "服务器配置"},
+			want:   []string{"SET 不受支持", "--allow-write"},
+			forbid: []string{"检测到写操作", "GLOBAL"},
 		},
 		{
-			name:   "SET GLOBAL 按修改服务器配置拒绝",
+			name:   "SET GLOBAL 按写操作拒绝",
 			sql:    "SET GLOBAL max_connections = 10",
-			want:   []string{"检测到写操作", "SET GLOBAL", "服务器配置", "--allow-write"},
+			want:   []string{"检测到写操作（SET GLOBAL）", "--allow-write"},
 			forbid: []string{},
 		},
 		{
-			name:   "连接级 PRAGMA 赋值说明不写文件",
+			name:   "连接级 PRAGMA 赋值简短提示",
 			sql:    "PRAGMA foreign_keys = ON",
-			want:   []string{"PRAGMA FOREIGN_KEYS", "不写入数据库文件", "跳过只读检查"},
+			want:   []string{"PRAGMA 赋值不受支持", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
-			name:   "连接级 PRAGMA 括号赋值同样区分",
+			name:   "连接级 PRAGMA 括号赋值同样提示",
 			sql:    "PRAGMA busy_timeout(5000)",
-			want:   []string{"PRAGMA BUSY_TIMEOUT", "不写入数据库文件", "跳过只读检查"},
+			want:   []string{"PRAGMA 赋值不受支持", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "未知 PRAGMA 赋值不武断认定为写",
 			sql:    "PRAGMA unknown_option = 1",
-			want:   []string{"无法确认 PRAGMA UNKNOWN_OPTION", "跳过只读检查"},
+			want:   []string{"无法确认 PRAGMA UNKNOWN_OPTION 是否只读", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
-			name:   "COPY TO STDOUT 说明只读导出",
+			name:   "COPY TO STDOUT 引导 SELECT",
 			sql:    "COPY (SELECT 1) TO STDOUT",
-			want:   []string{"COPY", "TO STDOUT", "只读导出", "SELECT", "跳过只读检查"},
-			forbid: []string{"检测到写操作"},
+			want:   []string{"COPY 不受支持", "SELECT"},
+			forbid: []string{"检测到写操作", "--allow-write"},
 		},
 		{
-			name:   "CHECK TABLE 说明只读诊断",
+			name:   "CHECK TABLE 简短提示",
 			sql:    "CHECK TABLE users",
-			want:   []string{"CHECK", "只读诊断语句", "跳过只读检查"},
+			want:   []string{"CHECK 不受支持", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
-			name:   "CHECKSUM TABLE 说明只读诊断",
+			name:   "CHECKSUM TABLE 简短提示",
 			sql:    "CHECKSUM TABLE users",
-			want:   []string{"CHECKSUM", "只读诊断语句", "跳过只读检查"},
+			want:   []string{"CHECKSUM 不受支持", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
-			name:   "DBCC 说明可能包含维护命令",
+			name:   "DBCC 简短提示",
 			sql:    "DBCC CHECKDB",
-			want:   []string{"DBCC", "无法仅凭语句确认只读", "跳过只读检查"},
+			want:   []string{"DBCC 不受支持", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
-			name:   "会话级锁语句归入通用类别",
+			name:   "会话级锁语句简短提示",
 			sql:    "LOCK TABLES users WRITE",
-			want:   []string{"LOCK", "会话级或管理类语句", "跳过只读检查"},
+			want:   []string{"LOCK 不受支持", "--allow-write"},
 			forbid: []string{"检测到写操作"},
 		},
 		{
 			name:   "BEGIN 说明不支持显式事务",
 			sql:    "BEGIN",
-			want:   []string{"BEGIN", "事务控制语句", "不支持跨语句事务"},
+			want:   []string{"不支持事务控制语句（BEGIN）", "每条语句自动提交"},
 			forbid: []string{"--allow-write"},
 		},
 		{
 			name:   "START TRANSACTION 不提示 allow-write",
 			sql:    "START TRANSACTION",
-			want:   []string{"START TRANSACTION", "事务控制语句"},
+			want:   []string{"不支持事务控制语句（START TRANSACTION）"},
 			forbid: []string{"--allow-write"},
 		},
 		{
 			name:   "COMMIT 不提示 allow-write",
 			sql:    "COMMIT",
-			want:   []string{"COMMIT", "事务控制语句"},
+			want:   []string{"不支持事务控制语句（COMMIT）"},
 			forbid: []string{"--allow-write"},
 		},
 		{
 			name:   "PREPARE TRANSACTION 归入事务控制",
 			sql:    "PREPARE TRANSACTION 'tx1'",
-			want:   []string{"PREPARE TRANSACTION", "事务控制语句"},
+			want:   []string{"不支持事务控制语句（PREPARE TRANSACTION）"},
 			forbid: []string{"--allow-write"},
 		},
 		{
 			name:   "动态 SQL 提示可能写数据",
 			sql:    "CALL cleanup()",
-			want:   []string{"CALL", "可能包含写操作或未知副作用", "--allow-write"},
+			want:   []string{"CALL 可能包含写操作", "--allow-write"},
 			forbid: []string{},
 		},
 		{
 			name:   "EXEC 提示可能写数据",
 			sql:    "EXEC sp_help",
-			want:   []string{"EXEC", "可能包含写操作或未知副作用", "--allow-write"},
+			want:   []string{"EXEC 可能包含写操作", "--allow-write"},
 			forbid: []string{},
 		},
 		{
 			name:   "未知语句不提示 allow-write",
 			sql:    "SELEC 1",
-			want:   []string{"无法识别的语句（SELEC）", "只读模式支持"},
+			want:   []string{"无法识别的语句（SELEC）", "请检查拼写"},
 			forbid: []string{"--allow-write"},
 		},
 		{
 			name:   "括号开头的无法识别输入不提示 allow-write",
 			sql:    "(SELECT 1)",
-			want:   []string{"无法识别的语句", "只读模式支持"},
+			want:   []string{"无法识别的语句", "请检查拼写"},
 			forbid: []string{"--allow-write"},
 		},
 	}
@@ -421,7 +425,7 @@ func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			err := EnsureReadOnly(tt.sql)
+			err := CheckReadOnly(tt.sql, ReadOnlyOptions{Interactive: tt.interactive})
 			if err == nil {
 				t.Fatalf("应拒绝语句 %q", tt.sql)
 			}
