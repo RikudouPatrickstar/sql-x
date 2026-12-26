@@ -523,6 +523,9 @@ func (s *interactiveSession) writeMetaResult(ctx context.Context, result *db.Res
 	if outcome.Interrupted {
 		return ctx.Err()
 	}
+	if outcome.Direct != nil {
+		return writeResult(outcome.Direct, s.plan, s.stdout, s.stderr)
+	}
 	if outcome.Error != nil {
 		return outcome.Error
 	}

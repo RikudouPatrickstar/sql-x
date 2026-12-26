@@ -243,6 +243,12 @@ func (s *interactiveSession) executePagedStatement(stmtCtx context.Context, sqlT
 	if outcome.Interrupted {
 		return stmtCtx.Err()
 	}
+	if outcome.Direct != nil {
+		if writeErr := writeResult(outcome.Direct, s.plan, s.stdout, s.stderr); writeErr != nil {
+			fmt.Fprintf(s.stderr, "错误：%v\n", writeErr)
+		}
+		return nil
+	}
 	reportPagerOutcome(outcome, s.stderr)
 	return nil
 }

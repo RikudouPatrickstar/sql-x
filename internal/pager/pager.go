@@ -3,12 +3,15 @@
 package pager
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
+	"golang.org/x/term"
 
 	"sql-x/internal/db"
 	"sql-x/internal/output"
@@ -55,6 +58,9 @@ type Outcome struct {
 	Error error
 	// Interrupted 表示查看器因父上下文取消而退出。
 	Interrupted bool
+	// Direct 非空表示结果已完整读完且能在终端内完整显示，未进入全屏查看器，
+	// 调用方应按原输出格式直接写出该结果。
+	Direct *db.Result
 }
 
 type sampleResult struct {
@@ -63,7 +69,9 @@ type sampleResult struct {
 	err  error
 }
 
-// Run 启动全屏查看器并阻塞到用户退出、读完并退出或父上下文取消。
+// Run 启动全屏查看器并阻塞到用户退出、读完并退出或父上下文取消。如果采样阶段
+// 已经读完整个结果且能在终端内完整显示，则不进入全屏，返回带 Direct 的结果
+// 供调用方按原格式输出。
 func Run(cfg Config) (Outcome, error) {
 	if cfg.Source == nil {
 		return Outcome{}, fmt.Errorf("分页查看器缺少数据源")
@@ -73,9 +81,33 @@ func Run(cfg Config) (Outcome, error) {
 		parentCtx = context.Background()
 	}
 
+	columns := append([]string(nil), cfg.Source.Columns()...)
+	limit := cfg.sampleLimit
+	if limit <= 0 {
+		limit = defaultSampleLimit
+	}
+	sample := readSample(cfg.Source, limit)
+	if parentCtx.Err() != nil {
+		cancelAndClose(cfg)
+		return Outcome{Loaded: len(sample.rows), Interrupted: true}, nil
+	}
+	formatter, err := output.NewViewerFormatter(cfg.Format, cfg.IncludeHeader, columns, sample.rows)
+	if err != nil {
+		cancelAndClose(cfg)
+		return Outcome{Loaded: len(sample.rows), Error: err}, nil
+	}
+
+	width, height := terminalDimensions(cfg)
+	if sample.done && sample.err == nil {
+		direct := &db.Result{Columns: columns, Rows: sample.rows}
+		if fitsScreen(direct, cfg.Format, cfg.IncludeHeader, width, height) {
+			cancelAndClose(cfg)
+			return Outcome{Loaded: len(sample.rows), Completed: true, Direct: direct}, nil
+		}
+	}
+
 	screen := cfg.Screen
 	if screen == nil {
-		var err error
 		screen, err = tcell.NewScreen()
 		if err != nil {
 			return Outcome{}, fmt.Errorf("初始化全屏查看器失败：%w", err)
@@ -92,19 +124,6 @@ func Run(cfg Config) (Outcome, error) {
 	go screen.ChannelEvents(events, quitEvents)
 
 	updates := make(chan struct{}, 1)
-	columns := cfg.Source.Columns()
-
-	limit := cfg.sampleLimit
-	if limit <= 0 {
-		limit = defaultSampleLimit
-	}
-	sampleCh := make(chan sampleResult, 1)
-	sampleDone := make(chan struct{})
-	go func() {
-		defer close(sampleDone)
-		sampleCh <- readSample(cfg.Source, limit)
-	}()
-
 	watchStop := make(chan struct{})
 	var cancelCh chan struct{}
 	if parentCtx.Done() != nil {
@@ -122,20 +141,20 @@ func Run(cfg Config) (Outcome, error) {
 	}
 
 	viewer := &viewer{
-		cfg:           cfg,
-		screen:        screen,
-		columns:       columns,
-		updates:       updates,
-		loadingSample: true,
+		cfg:     cfg,
+		screen:  screen,
+		columns: columns,
+		updates: updates,
 	}
-	width, height := screen.Size()
-	viewer.width = width
-	viewer.height = height
-
+	viewer.width, viewer.height = screen.Size()
+	if viewer.width <= 0 || viewer.height <= 0 {
+		viewer.width, viewer.height = width, height
+	}
+	viewer.handleSample(sample, formatter)
 	if cfg.onReady != nil {
 		cfg.onReady()
 	}
-	viewer.run(events, sampleCh, cancelCh)
+	viewer.run(events, cancelCh)
 
 	close(watchStop)
 	close(quitEvents)
@@ -153,10 +172,7 @@ func Run(cfg Config) (Outcome, error) {
 			<-viewer.loader.finished
 		}
 	} else {
-		if cfg.Cancel != nil {
-			cfg.Cancel()
-		}
-		<-sampleDone
+		cancelAndClose(cfg)
 	}
 	_ = cfg.Source.Close()
 
@@ -169,14 +185,56 @@ func Run(cfg Config) (Outcome, error) {
 		outcome.Completed = done && err == nil
 		outcome.Error = err
 	}
-	if viewer.formatterErr != nil && outcome.Error == nil {
-		outcome.Error = viewer.formatterErr
-		outcome.Completed = false
-	}
 	if viewer.store != nil {
 		viewer.store.Close()
 	}
 	return outcome, nil
+}
+
+// cancelAndClose 在未进入全屏查看器或提前返回时释放查询和数据源。
+func cancelAndClose(cfg Config) {
+	if cfg.Cancel != nil {
+		cfg.Cancel()
+	}
+	_ = cfg.Source.Close()
+}
+
+// terminalDimensions 在初始化全屏屏幕前获取终端大小，用于判断结果能否直接显示。
+func terminalDimensions(cfg Config) (int, int) {
+	if cfg.Screen != nil {
+		if width, height := cfg.Screen.Size(); width > 0 && height > 0 {
+			return width, height
+		}
+	}
+	if width, height, err := term.GetSize(int(os.Stdout.Fd())); err == nil && width > 0 && height > 0 {
+		return width, height
+	}
+	return 80, 24
+}
+
+// fitsScreen 判断按原格式渲染的结果能否在当前终端内完整显示，并为状态摘要和
+// 下一条提示符预留两行。
+func fitsScreen(result *db.Result, format output.Format, includeHeader bool, width, height int) bool {
+	if width < 1 || height <= 2 {
+		return false
+	}
+	var buffer bytes.Buffer
+	plan := output.Plan{Format: format, IncludeHeader: includeHeader}
+	if err := output.WriteResult(&buffer, result, plan); err != nil {
+		return false
+	}
+	text := strings.TrimSuffix(buffer.String(), "\n")
+	if text == "" {
+		return true
+	}
+	lines := 0
+	for _, line := range strings.Split(text, "\n") {
+		lines += len(output.WrapDisplayWidth(line, width))
+		if lines+2 > height {
+			return false
+		}
+	}
+	return true
 }
 
 // readSample 读取首屏采样所需的前若干行。到达 limit、EOF 或错误时返回。
@@ -207,13 +265,11 @@ type viewer struct {
 	width  int
 	height int
 
-	formatter    *output.ViewerFormatter
-	formatterErr error
-	store        *rowStore
-	loader       *loaderState
-	updates      chan struct{}
+	formatter *output.ViewerFormatter
+	store     *rowStore
+	loader    *loaderState
+	updates   chan struct{}
 
-	loadingSample  bool
 	parentCanceled bool
 	quit           bool
 	jumpToEnd      bool
@@ -226,7 +282,7 @@ type viewer struct {
 	visibleEnd   int
 }
 
-func (v *viewer) run(events <-chan tcell.Event, sampleCh <-chan sampleResult, cancelCh <-chan struct{}) {
+func (v *viewer) run(events <-chan tcell.Event, cancelCh <-chan struct{}) {
 	v.draw()
 	for !v.quit {
 		select {
@@ -236,9 +292,6 @@ func (v *viewer) run(events <-chan tcell.Event, sampleCh <-chan sampleResult, ca
 				continue
 			}
 			v.handleEvent(ev)
-		case res := <-sampleCh:
-			sampleCh = nil
-			v.handleSample(res)
 		case <-v.updates:
 			v.afterUpdate()
 		case <-cancelCh:
@@ -278,7 +331,7 @@ func (v *viewer) handleKey(ev *tcell.EventKey) {
 		v.quit = true
 		return
 	}
-	if v.loadingSample || v.formatter == nil {
+	if v.formatter == nil {
 		return
 	}
 
@@ -361,8 +414,32 @@ func (v *viewer) viewportHeight() int {
 	return height
 }
 
+// tableComplete 报告表格结果是否已经正常读完。只有确定最后一行位置后才绘制
+// 底边框，读取中或出错时不绘制。
+func (v *viewer) tableComplete() bool {
+	if v.loader == nil {
+		return false
+	}
+	done, err := v.loader.status()
+	return done && err == nil
+}
+
+// tableMaxTop 计算表格模式下最大顶部行号。结果正常读完时预留一行给底边框，
+// 这样滚动到末尾时最后一行下方仍能显示底边框。
+func (v *viewer) tableMaxTop(total int) int {
+	capacity := v.viewportHeight()
+	if v.tableComplete() && capacity > 1 {
+		capacity--
+	}
+	maxTop := total - capacity
+	if maxTop < 0 {
+		maxTop = 0
+	}
+	return maxTop
+}
+
 func (v *viewer) ensureLoad() {
-	if v.loadingSample || v.loader == nil {
+	if v.loader == nil {
 		return
 	}
 	if v.jumpToEnd {
@@ -406,11 +483,7 @@ func (v *viewer) clampView() {
 	}
 	if v.tableMode() {
 		v.topLine = 0
-		maxTop := total - v.viewportHeight()
-		if maxTop < 0 {
-			maxTop = 0
-		}
-		if v.topRow > maxTop {
+		if maxTop := v.tableMaxTop(total); v.topRow > maxTop {
 			v.topRow = maxTop
 		}
 		return
@@ -460,10 +533,7 @@ func (v *viewer) moveRows(delta int) {
 		return
 	}
 	total := v.store.Len()
-	maxTop := total - v.viewportHeight()
-	if maxTop < 0 {
-		maxTop = 0
-	}
+	maxTop := v.tableMaxTop(total)
 	next := v.topRow + delta
 	if next < 0 {
 		next = 0
@@ -547,11 +617,7 @@ func (v *viewer) applyJumpToEnd() {
 	}
 	total := v.store.Len()
 	if v.tableMode() {
-		maxTop := total - v.viewportHeight()
-		if maxTop < 0 {
-			maxTop = 0
-		}
-		v.topRow = maxTop
+		v.topRow = v.tableMaxTop(total)
 		v.topLine = 0
 		return
 	}
@@ -596,20 +662,11 @@ func (v *viewer) scrollLeft(delta int) {
 	v.leftCol = next
 }
 
-func (v *viewer) handleSample(res sampleResult) {
-	v.loadingSample = false
-	formatter, err := output.NewViewerFormatter(v.cfg.Format, v.cfg.IncludeHeader, v.columns, res.rows)
-	if err != nil {
-		v.formatterErr = err
-		memoryLimit := v.cfg.memoryRowLimit
-		if memoryLimit <= 0 {
-			memoryLimit = defaultMemoryRows
-		}
-		v.store = newRowStore(memoryLimit)
-		v.loader = newLoaderState(v.cfg.Source, nil, v.store, v.updates, true, err)
-		return
-	}
+func (v *viewer) handleSample(res sampleResult, formatter *output.ViewerFormatter) {
 	v.formatter = formatter
+	if width, height := v.screen.Size(); width > 0 && height > 0 {
+		v.width, v.height = width, height
+	}
 
 	memoryLimit := v.cfg.memoryRowLimit
 	if memoryLimit <= 0 {
@@ -633,7 +690,6 @@ func (v *viewer) handleSample(res sampleResult) {
 	v.loader = newLoaderState(v.cfg.Source, formatter, store, v.updates, done, doneErr)
 	v.loader.start()
 
-	v.width, v.height = v.screen.Size()
 	v.clampView()
 	v.ensureLoad()
 	if v.jumpToEnd {
@@ -657,18 +713,6 @@ func (v *viewer) draw() {
 	v.visibleStart = 0
 	v.visibleEnd = 0
 
-	if v.loadingSample {
-		v.drawText(0, 0, "正在加载结果…", tcell.StyleDefault)
-		v.drawStatus("正在加载…（q 或 Esc 退出）")
-		v.showFrame()
-		return
-	}
-	if v.formatterErr != nil {
-		v.drawText(0, 0, "错误："+v.formatterErr.Error(), tcell.StyleDefault.Foreground(tcell.ColorRed))
-		v.drawStatus("错误：" + v.formatterErr.Error())
-		v.showFrame()
-		return
-	}
 	if v.formatter == nil || v.store == nil {
 		v.showFrame()
 		return
@@ -719,6 +763,7 @@ func (v *viewer) drawTable() string {
 	dataTop := tableHeaderHeight
 	dataBottom := v.height - tableStatusLines - 1
 	total := v.store.Len()
+	y := dataTop
 	if dataBottom >= dataTop && total > 0 {
 		if v.topRow < 0 {
 			v.topRow = 0
@@ -726,7 +771,6 @@ func (v *viewer) drawTable() string {
 		if v.topRow >= total {
 			v.topRow = total - 1
 		}
-		y := dataTop
 		for rowIndex := v.topRow; rowIndex < total && y <= dataBottom; rowIndex++ {
 			row := v.store.Get(rowIndex)
 			drawY(y, tableDataLine(row, widths, cols), tcell.StyleDefault)
@@ -735,6 +779,11 @@ func (v *viewer) drawTable() string {
 			}
 			v.visibleEnd = rowIndex + 1
 			y++
+		}
+	}
+	if v.tableComplete() && y <= dataBottom {
+		if total == 0 || v.visibleEnd == total {
+			drawY(y, tableBorderLine(widths, cols), tcell.StyleDefault)
 		}
 	}
 
@@ -838,11 +887,7 @@ func (v *viewer) statusText(columnInfo string) string {
 	if columnInfo != "" {
 		parts = append(parts, columnInfo)
 	}
-	if v.loadingSample {
-		parts = append(parts, "q/Esc 退出")
-	} else {
-		parts = append(parts, "↑↓ PgUp PgDn ←→ End/G q")
-	}
+	parts = append(parts, "↑↓ PgUp PgDn ←→ End/G q")
 	return strings.Join(parts, " | ")
 }
 

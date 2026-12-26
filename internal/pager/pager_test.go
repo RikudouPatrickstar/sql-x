@@ -2,6 +2,7 @@ package pager
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -273,6 +274,9 @@ func TestRunTableEndLoadsAllAndKeepsHeaderFixed(t *testing.T) {
 	if !strings.Contains(joined, "name-") {
 		t.Fatalf("底部画面应显示最后的行：\n%s", joined)
 	}
+	if len(lines) < 6 || strings.TrimSpace(lines[len(lines)-2]) != strings.TrimSpace(lines[0]) {
+		t.Fatalf("滚动到末尾后最后一行下方应显示与顶边框对齐的底边框：\n%s", joined)
+	}
 	// 表头行与任意数据行的竖线位置必须完全一致。
 	headerBars := keyPositions(lines[1])
 	if len(headerBars) == 0 {
@@ -359,13 +363,12 @@ func TestRunTableHorizontalScrollKeepsHeaderAligned(t *testing.T) {
 func TestRunCSVKeepsHeaderFixedAndWrapsLongRows(t *testing.T) {
 	t.Parallel()
 
-	longText := "abcdefghijklmnopqrstuvwxyz012345"
-	rows := [][]db.Value{
-		{db.TextValue("1"), db.TextValue("short")},
-		{db.TextValue("2"), db.TextValue("short")},
-		{db.TextValue("3"), db.TextValue("short")},
-		{db.TextValue("4"), db.TextValue(longText)},
+	longText := "abcdefghijklmnopqrrstuvwxyz012345"
+	rows := make([][]db.Value, 0, 12)
+	for i := 1; i <= 11; i++ {
+		rows = append(rows, []db.Value{db.TextValue(fmt.Sprint(i)), db.TextValue("short")})
 	}
+	rows = append(rows, []db.Value{db.TextValue("12"), db.TextValue(longText)})
 	source := newSliceSource([]string{"id", "text"}, rows)
 	sim := newSimulationScreen(t, 20, 8)
 	resultCh, capture := startPager(t, sim, Config{
@@ -379,19 +382,62 @@ func TestRunCSVKeepsHeaderFixedAndWrapsLongRows(t *testing.T) {
 	})
 	sim.InjectKey(tcell.KeyEnd, 0, tcell.ModNone)
 	lines := waitForFrame(t, capture, "CSV 读到最后一行", func(lines []string) bool {
-		return len(lines) > 0 && strings.Contains(lines[len(lines)-1], "共 4 行")
+		if len(lines) == 0 || !strings.Contains(lines[len(lines)-1], "共 12 行") {
+			return false
+		}
+		return strings.Contains(strings.Join(lines[:len(lines)-1], "\n"), "12,abcdefghijklmnopq")
 	})
 	if lines[0] != "id,text" {
 		t.Fatalf("滚动后 CSV 表头应固定在顶部：%q", lines[0])
 	}
 	body := strings.Join(lines[:len(lines)-1], "\n")
-	if !strings.Contains(body, "4,abcdefghijklmnopqr") || !strings.Contains(body, "stuvwxyz012345") {
+	if !strings.Contains(body, "12,abcdefghijklmnopq") || !strings.Contains(body, "rstuvwxyz012345") {
 		t.Fatalf("超长 CSV 行应按终端宽度换行：\n%s", body)
 	}
 	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
 	outcome, err := waitPager(t, resultCh)
-	if err != nil || !outcome.Completed || outcome.Loaded != 4 {
+	if err != nil || !outcome.Completed || outcome.Loaded != 12 {
 		t.Fatalf("退出结果不符合预期：outcome=%+v err=%v", outcome, err)
+	}
+}
+
+func TestRunSmallResultReturnsDirectWithoutFullScreen(t *testing.T) {
+	t.Parallel()
+
+	rows := [][]db.Value{
+		{db.TextValue("1"), db.TextValue("Alice")},
+		{db.TextValue("2"), db.TextValue("Bob")},
+	}
+	source := newSliceSource([]string{"id", "name"}, rows)
+	sim := newSimulationScreen(t, 80, 24)
+	defer sim.Fini()
+	frameDrawn := false
+	outcome, err := Run(Config{
+		Source:  source,
+		Format:  output.FormatTable,
+		Screen:  sim,
+		onFrame: func() { frameDrawn = true },
+	})
+	if err != nil {
+		t.Fatalf("Run 返回错误：%v", err)
+	}
+	if !outcome.Completed || outcome.Error != nil || outcome.Loaded != 2 {
+		t.Fatalf("小结果应正常读完：%+v", outcome)
+	}
+	if outcome.Direct == nil {
+		t.Fatal("能完整显示的小结果应返回 Direct 结果")
+	}
+	if got := strings.Join(outcome.Direct.Columns, ","); got != "id,name" {
+		t.Fatalf("Direct 列 = %q，期望 id,name", got)
+	}
+	if len(outcome.Direct.Rows) != 2 || outcome.Direct.Rows[1][1].Text != "Bob" {
+		t.Fatalf("Direct 行不符合预期：%+v", outcome.Direct.Rows)
+	}
+	if frameDrawn {
+		t.Fatal("小结果直接输出时不应绘制全屏画面")
+	}
+	if !source.isClosed() {
+		t.Fatal("直接输出后应关闭数据源")
 	}
 }
 
