@@ -13,7 +13,16 @@ import (
 	"unicode/utf8"
 )
 
-const allowWriteHint = "如需执行，请添加 --allow-write"
+const (
+	// allowWriteHint 用于确定是写操作的拒绝错误，引导用户显式放开写权限。
+	allowWriteHint = "如需执行，请添加 --allow-write"
+	// skipReadOnlyCheckHint 用于本身不一定写数据、但不在只读白名单内的语句，
+	// 明确说明 --allow-write 在这里只是跳过只读检查，而不是承认语句在写数据。
+	skipReadOnlyCheckHint = "如确需执行，请添加 --allow-write 跳过只读检查"
+	// readOnlyWhitelistHint 用于拼写错误或无法识别的语句，不引导用户添加
+	// --allow-write，因为扩大权限并不能解决语法或拼写问题。
+	readOnlyWhitelistHint = "只读模式支持 SELECT、WITH、VALUES、TABLE、SHOW、DESCRIBE/DESC、EXPLAIN 以及只读 PRAGMA；请检查语句拼写"
+)
 
 // Read 根据路径读取 SQL。path 为 "-" 时从 stdin 读取，否则读取对应文件。
 // 返回值已经过去除 BOM、首尾空白、末尾分号与注释等规范化处理。
@@ -159,8 +168,9 @@ func IsComplete(raw string) bool {
 	return lastCodeWasSemicolon
 }
 
-// EnsureReadOnly 检查语句是否属于允许的只读查询。写语句和无法识别的语句
-// 会返回带有 --allow-write 提示的错误。
+// EnsureReadOnly 检查语句是否属于允许的只读查询。写语句会返回带有
+// --allow-write 提示的错误；非写但不在白名单内的语句返回针对性的提示；
+// 无法识别的语句只提示支持的语句范围，不引导放开写权限。
 func EnsureReadOnly(sql string) error {
 	statements := splitStatements(lexTokens(sql))
 	switch len(statements) {
@@ -415,9 +425,134 @@ var mutatingPragmas = map[string]struct{}{
 	"INCREMENTAL_VACUUM": {},
 }
 
+// connectionPragmas 是 SQLite 中只影响当前连接、不写入数据库文件的 PRAGMA。
+// 它们仍不在只读白名单内，但错误提示会与真正写文件的 PRAGMA 区分开。
+var connectionPragmas = map[string]struct{}{
+	"ANALYSIS_LIMIT":            {},
+	"AUTOMATIC_INDEX":           {},
+	"BUSY_TIMEOUT":              {},
+	"CACHE_SIZE":                {},
+	"CACHE_SPILL":               {},
+	"CASE_SENSITIVE_LIKE":       {},
+	"CELL_SIZE_CHECK":           {},
+	"CHECKPOINT_FULLFSYNC":      {},
+	"COUNT_CHANGES":             {},
+	"DEFER_FOREIGN_KEYS":        {},
+	"FOREIGN_KEYS":              {},
+	"FULLFSYNC":                 {},
+	"HARD_HEAP_LIMIT":           {},
+	"IGNORE_CHECK_CONSTRAINTS":  {},
+	"LEGACY_ALTER_TABLE":        {},
+	"LOCKING_MODE":              {},
+	"MAX_PAGE_COUNT":            {},
+	"MMAP_SIZE":                 {},
+	"QUERY_ONLY":                {},
+	"READ_UNCOMMITTED":          {},
+	"RECURSIVE_TRIGGERS":        {},
+	"REVERSE_UNORDERED_SELECTS": {},
+	"SECURE_DELETE":             {},
+	"SHORT_COLUMN_NAMES":        {},
+	"SOFT_HEAP_LIMIT":           {},
+	"SYNCHRONOUS":               {},
+	"TEMP_STORE":                {},
+	"THREADS":                   {},
+	"TRUSTED_SCHEMA":            {},
+	"WAL_AUTOCHECKPOINT":        {},
+}
+
+// persistentPragmas 是 SQLite 中赋值后会修改数据库文件或文件头的 PRAGMA。
+var persistentPragmas = map[string]struct{}{
+	"APPLICATION_ID":     {},
+	"AUTO_VACUUM":        {},
+	"ENCODING":           {},
+	"JOURNAL_MODE":       {},
+	"LEGACY_FILE_FORMAT": {},
+	"PAGE_SIZE":          {},
+	"SCHEMA_VERSION":     {},
+	"USER_VERSION":       {},
+	"WRITABLE_SCHEMA":    {},
+}
+
+// transactionKeywords 是事务控制语句的首关键字。它们不写数据，但 sql-x 每次
+// 提交只执行一条 SQL 并自动提交，不支持跨语句的显式事务。
+var transactionKeywords = map[string]struct{}{
+	"BEGIN":     {},
+	"COMMIT":    {},
+	"ROLLBACK":  {},
+	"ABORT":     {},
+	"SAVEPOINT": {},
+	"RELEASE":   {},
+	"SAVE":      {},
+	"END":       {},
+}
+
+// sessionUtilityKeywords 是依赖会话状态或管理会话的低频语句。它们不一定写数据，
+// 但 sql-x 不维护对应的会话状态，因此统一给出通用提示。
+var sessionUtilityKeywords = map[string]struct{}{
+	"RESET":      {},
+	"DISCARD":    {},
+	"LOCK":       {},
+	"UNLOCK":     {},
+	"DECLARE":    {},
+	"OPEN":       {},
+	"FETCH":      {},
+	"MOVE":       {},
+	"CLOSE":      {},
+	"LISTEN":     {},
+	"UNLISTEN":   {},
+	"NOTIFY":     {},
+	"DEALLOCATE": {},
+	"HANDLER":    {},
+	"DETACH":     {},
+}
+
+// readOnlyDiagnosticKeywords 是以只读诊断为主的语句首关键字（例如 MySQL 的
+// CHECK TABLE、CHECKSUM TABLE）。它们不改表数据，但不在只读查询白名单内。
+var readOnlyDiagnosticKeywords = map[string]struct{}{
+	"CHECK":    {},
+	"CHECKSUM": {},
+}
+
+// firstWriteKeywords 是作为语句首关键字时确定为写操作的首关键字。这里没有直接
+// 复用 writeKeywords，因为 REPLACE 在查询中可能作为函数名出现。
+var firstWriteKeywords = map[string]struct{}{
+	"INSERT":     {},
+	"UPDATE":     {},
+	"DELETE":     {},
+	"MERGE":      {},
+	"REPLACE":    {},
+	"CREATE":     {},
+	"DROP":       {},
+	"TRUNCATE":   {},
+	"GRANT":      {},
+	"REVOKE":     {},
+	"VACUUM":     {},
+	"REINDEX":    {},
+	"CLUSTER":    {},
+	"ANALYZE":    {},
+	"OPTIMIZE":   {},
+	"REPAIR":     {},
+	"COMMENT":    {},
+	"REFRESH":    {},
+	"RENAME":     {},
+	"FLUSH":      {},
+	"CHECKPOINT": {},
+}
+
+// writeDenied 构造写操作拒绝错误，保留 --allow-write 引导。
+func writeDenied(detail string) error {
+	return fmt.Errorf("仅允许只读查询，%s。%s", detail, allowWriteHint)
+}
+
+// transactionDenied 构造事务控制语句的拒绝错误。sql-x 没有显式事务模型，
+// 因此不提示 --allow-write，避免误导用户以为加上开关就能获得事务语义。
+func transactionDenied(name string) error {
+	return fmt.Errorf("仅允许只读查询：%s 是事务控制语句，不修改数据，但 sql-x 每个提交只执行一条语句并自动提交，不支持跨语句的显式事务。请直接执行查询", name)
+}
+
 func checkReadOnlyStatement(statement []token) error {
 	if len(statement) == 0 || !isWord(statement[0]) {
-		return fmt.Errorf("仅允许只读查询，无法识别的语句。%s", allowWriteHint)
+		return fmt.Errorf("仅允许只读查询，无法识别的语句。%s", readOnlyWhitelistHint)
 	}
 	first := statement[0].value
 
@@ -425,6 +560,10 @@ func checkReadOnlyStatement(statement []token) error {
 	case "SELECT", "WITH", "VALUES", "TABLE":
 		return rejectWriteKeywords(statement, false)
 	case "EXPLAIN":
+		// Oracle 的 EXPLAIN PLAN FOR 会向计划表写入执行计划，不属于只读查询。
+		if len(statement) > 1 && isWord(statement[1]) && statement[1].value == "PLAN" {
+			return writeDenied("检测到写操作（EXPLAIN PLAN 会写入计划表）")
+		}
 		// EXPLAIN ANALYZE 会真实执行语句，普通 EXPLAIN 也能包裹写语句。
 		// REPLACE 在 SELECT 中是函数名，只在 EXPLAIN 场景下按写关键字处理。
 		return rejectWriteKeywords(statement, true)
@@ -432,9 +571,121 @@ func checkReadOnlyStatement(statement []token) error {
 		return nil
 	case "PRAGMA":
 		return checkPragma(statement)
-	default:
-		return fmt.Errorf("仅允许只读查询，检测到非查询语句（%s）。%s", first, allowWriteHint)
+	case "USE":
+		// USE 不写数据，但 sql-x 的提示符、\conninfo 和元命令都依赖自身跟踪的
+		// 目标数据库，直接放行会话级切库会让界面与实际连接不一致。
+		return fmt.Errorf("仅允许只读查询：USE 只切换当前会话的默认数据库，不修改数据，但 sql-x 不跟踪会话级切库，执行后提示符、\\conninfo 和元命令上下文会与实际连接不一致。交互模式请使用 \\use <数据库名|路径>；非交互模式请通过 --database（SQLite 使用 --path）指定目标")
+	case "ALTER":
+		if len(statement) > 1 && isWord(statement[1]) && statement[1].value == "SESSION" {
+			return fmt.Errorf("仅允许只读查询：ALTER SESSION 只修改当前会话设置，不写入数据，但 sql-x 不跟踪会话级状态（\\use/\\connect 后会重置）。如为切换 schema，请使用 schema 限定名。%s", skipReadOnlyCheckHint)
+		}
+		return writeDenied("检测到写操作（ALTER）")
+	case "COPY":
+		return checkCopy(statement)
+	case "SET":
+		return checkSet(statement)
+	case "START":
+		if len(statement) > 1 && isWord(statement[1]) && statement[1].value == "TRANSACTION" {
+			return transactionDenied("START TRANSACTION")
+		}
+		return fmt.Errorf("仅允许只读查询，无法识别的语句（START）。%s", readOnlyWhitelistHint)
+	case "CALL", "EXEC", "EXECUTE", "DO", "PREPARE":
+		if first == "PREPARE" && len(statement) > 1 && isWord(statement[1]) && statement[1].value == "TRANSACTION" {
+			return transactionDenied("PREPARE TRANSACTION")
+		}
+		return fmt.Errorf("仅允许只读查询：%s 可执行过程、匿名块或动态 SQL，可能包含写操作或未知副作用。%s", first, allowWriteHint)
+	case "KILL":
+		return writeDenied("KILL 会终止其他数据库会话")
+	case "LOAD":
+		return writeDenied("LOAD 会在服务器加载共享库或文件")
+	case "ATTACH":
+		return writeDenied("ATTACH 会打开或创建附加数据库文件")
+	case "DBCC":
+		return fmt.Errorf("仅允许只读查询：DBCC 包含只读检查和维护修复命令，无法仅凭语句判断安全性。%s", skipReadOnlyCheckHint)
 	}
+
+	if _, ok := transactionKeywords[first]; ok {
+		return transactionDenied(first)
+	}
+	if _, ok := sessionUtilityKeywords[first]; ok {
+		return fmt.Errorf("仅允许只读查询：%s 属于会话级或管理类语句，不一定写入数据，但 sql-x 不跟踪会话状态，只读白名单未放行该类语句。%s", first, skipReadOnlyCheckHint)
+	}
+	if _, ok := readOnlyDiagnosticKeywords[first]; ok {
+		return fmt.Errorf("仅允许只读查询：%s 是只读诊断语句，不修改表数据，但不在只读查询白名单内。%s", first, skipReadOnlyCheckHint)
+	}
+	if _, ok := firstWriteKeywords[first]; ok {
+		return writeDenied(fmt.Sprintf("检测到写操作（%s）", first))
+	}
+
+	return fmt.Errorf("仅允许只读查询，无法识别的语句（%s）。%s", first, readOnlyWhitelistHint)
+}
+
+// checkSet 区分会修改服务器配置的 SET GLOBAL/PERSIST 和只影响当前会话的
+// 普通 SET。两者都不在白名单内，但只有前者按写操作提示。
+func checkSet(statement []token) error {
+	if scope := setServerScope(statement); scope != "" {
+		return writeDenied(fmt.Sprintf("检测到写操作（SET %s 会修改服务器配置）", scope))
+	}
+	return fmt.Errorf("仅允许只读查询：SET 用于设置会话参数，通常不修改表数据，但 sql-x 不跟踪会话级设置（\\use/\\connect 后会重置），只读白名单也不放行 SET。%s", skipReadOnlyCheckHint)
+}
+
+// setServerScope 返回 SET 语句中作用于服务器而非当前会话的作用域关键字。
+// 只检查 SET 后的作用域位置，避免把 MySQL 用户变量名（如 @global）误判为 GLOBAL。
+func setServerScope(statement []token) string {
+	if len(statement) < 2 {
+		return ""
+	}
+	if isWord(statement[1]) {
+		switch statement[1].value {
+		case "GLOBAL", "PERSIST", "PERSIST_ONLY":
+			return statement[1].value
+		}
+	}
+	if len(statement) > 3 && isSymbol(statement[1], "@") && isSymbol(statement[2], "@") && isWord(statement[3]) {
+		switch statement[3].value {
+		case "GLOBAL", "PERSIST", "PERSIST_ONLY":
+			return statement[3].value
+		}
+	}
+	return ""
+}
+
+// checkCopy 根据 COPY 的数据方向区分只读导出与写操作。PostgreSQL 只有
+// COPY ... TO STDOUT 不写表或服务器文件；COPY FROM 与 COPY TO 文件/PROGRAM
+// 都要拒绝。列清单和括号中的查询会改变括号深度，因此只在顶层查找 FROM/TO。
+func checkCopy(statement []token) error {
+	depth := 0
+	for i := 1; i < len(statement); i++ {
+		tok := statement[i]
+		if isSymbol(tok, "(") {
+			depth++
+			continue
+		}
+		if isSymbol(tok, ")") {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth != 0 || !isWord(tok) {
+			continue
+		}
+		switch tok.value {
+		case "FROM":
+			return writeDenied("检测到写操作（COPY FROM）")
+		case "TO":
+			if i+1 < len(statement) && isWord(statement[i+1]) {
+				switch statement[i+1].value {
+				case "STDOUT":
+					return fmt.Errorf("仅允许只读查询：COPY ... TO STDOUT 是只读导出，不写入数据，但不在只读查询白名单内。请改用 SELECT 导出结果；%s", skipReadOnlyCheckHint)
+				case "PROGRAM":
+					return writeDenied("COPY TO PROGRAM 会在服务器上执行程序")
+				}
+			}
+			return writeDenied("检测到写操作（COPY TO 文件）")
+		}
+	}
+	return fmt.Errorf("仅允许只读查询，无法识别的 COPY 语句。%s", readOnlyWhitelistHint)
 }
 
 func rejectWriteKeywords(statement []token, includeReplace bool) error {
@@ -447,7 +698,7 @@ func rejectWriteKeywords(statement []token, includeReplace bool) error {
 			write = true
 		}
 		if write {
-			return fmt.Errorf("仅允许只读查询，检测到写操作（%s）。%s", tok.value, allowWriteHint)
+			return writeDenied(fmt.Sprintf("检测到写操作（%s）", tok.value))
 		}
 	}
 	return nil
@@ -459,7 +710,7 @@ func checkPragma(statement []token) error {
 		nameIndex = 3
 	}
 	if nameIndex >= len(statement) || !isWord(statement[nameIndex]) {
-		return fmt.Errorf("仅允许只读查询，无法识别的 PRAGMA。%s", allowWriteHint)
+		return fmt.Errorf("仅允许只读查询，无法识别的 PRAGMA。请检查语句拼写")
 	}
 	name := statement[nameIndex].value
 
@@ -473,10 +724,23 @@ func checkPragma(statement []token) error {
 			hasCall = true
 		}
 	}
-	_, mutating := mutatingPragmas[name]
-	_, allowedArg := readOnlyArgPragmas[name]
-	if hasAssignment || mutating || (hasCall && !allowedArg) {
-		return fmt.Errorf("仅允许只读查询，检测到写操作（PRAGMA %s）。%s", name, allowWriteHint)
+	if _, mutating := mutatingPragmas[name]; mutating {
+		return writeDenied(fmt.Sprintf("检测到写操作（PRAGMA %s）", name))
+	}
+	if hasAssignment || hasCall {
+		// 查询参数型 PRAGMA 的括号形式（如 table_info(t)）是只读调用。
+		if hasCall && !hasAssignment {
+			if _, allowedArg := readOnlyArgPragmas[name]; allowedArg {
+				return nil
+			}
+		}
+		if _, persistent := persistentPragmas[name]; persistent {
+			return writeDenied(fmt.Sprintf("检测到写操作（PRAGMA %s）", name))
+		}
+		if _, connection := connectionPragmas[name]; connection {
+			return fmt.Errorf("仅允许只读查询：PRAGMA %s 只设置当前连接参数，不写入数据库文件，但 sql-x 不跟踪会话级设置，只读白名单也不放行 PRAGMA 赋值。%s", name, skipReadOnlyCheckHint)
+		}
+		return fmt.Errorf("仅允许只读查询：无法确认 PRAGMA %s 是否会修改数据库状态，只读模式不放行。%s", name, skipReadOnlyCheckHint)
 	}
 	return nil
 }

@@ -85,7 +85,7 @@ func HelpText() string {
   终端下支持行编辑和历史记录，默认历史文件为 ~/.sql-x_history。
 
 执行选项：
-      --allow-write                允许执行写操作（默认仅允许只读查询）
+      --allow-write                允许执行写操作并跳过只读检查（默认仅允许只读查询）
 
 连接与配置：
   -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找
@@ -137,7 +137,7 @@ func Parse(args []string) (*Options, error) {
 
 	fs.StringVarP(&opts.Execute, "execute", "e", "", "直接执行命令行指定的 SQL")
 	fs.BoolVarP(&opts.Interactive, "interactive", "i", false, "进入交互模式")
-	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "允许执行写操作")
+	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "允许执行写操作并跳过只读检查")
 
 	fs.StringVarP(&opts.ConfigPath, "config", "c", "", "配置文件路径")
 	fs.StringVarP(&opts.Connection, "connection", "n", "", "配置中的命名连接")

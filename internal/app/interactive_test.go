@@ -155,6 +155,34 @@ func TestInteractiveContinuesAfterErrors(t *testing.T) {
 	}
 }
 
+// TestInteractiveNonWriteHints 校验交互模式中 USE、事务控制等非写语句不会
+// 被误导为需要 --allow-write，并且会话仍能继续执行后续查询。
+func TestInteractiveNonWriteHints(t *testing.T) {
+	t.Parallel()
+
+	input := "USE appdb;\n" +
+		"BEGIN;\n" +
+		"SELEC 1;\n" +
+		"SELECT 1 AS ok;\n"
+	got := runTest(t, []string{
+		"-i", "--driver", "sqlite", "--path", ":memory:",
+	}, input, nil, nil)
+	if got.code != ExitSuccess {
+		t.Fatalf("交互模式退出码 = %d，期望 %d（stderr=%q）", got.code, ExitSuccess, got.stderr)
+	}
+	if !strings.Contains(got.stdout, "| ok |") {
+		t.Fatalf("出错后应继续执行后续查询：%q", got.stdout)
+	}
+	for _, want := range []string{`\use`, "不支持跨语句的显式事务", "无法识别的语句（SELEC）"} {
+		if !strings.Contains(got.stderr, want) {
+			t.Errorf("stderr 应包含 %q：%q", want, got.stderr)
+		}
+	}
+	if strings.Contains(got.stderr, "--allow-write") {
+		t.Fatalf("非写语句和无法识别语句不应提示 --allow-write：%q", got.stderr)
+	}
+}
+
 func TestInteractiveSubmitsPendingStatementAtEOF(t *testing.T) {
 	t.Parallel()
 
