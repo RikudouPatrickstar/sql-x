@@ -20,58 +20,6 @@ type decodeOptions struct {
 	formatBytes func(raw []byte, columnType *sql.ColumnType) (Value, bool, error)
 }
 
-// scanRows 读取 *sql.Rows 的全部行。调用方负责关闭 rows，scanRows 也会在返回前
-// 关闭它。
-func scanRows(rows *sql.Rows, opts decodeOptions) (*Result, error) {
-	defer rows.Close()
-
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, fmt.Errorf("读取结果列失败：%w", err)
-	}
-	columnTypes, err := rows.ColumnTypes()
-	if err != nil {
-		return nil, fmt.Errorf("读取结果列类型失败：%w", err)
-	}
-
-	result := &Result{Columns: columns}
-	if len(columns) == 0 {
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		return result, nil
-	}
-
-	rawValues := make([]any, len(columns))
-	destinations := make([]any, len(columns))
-	for i := range rawValues {
-		destinations[i] = &rawValues[i]
-	}
-
-	for rows.Next() {
-		if err := rows.Scan(destinations...); err != nil {
-			return nil, fmt.Errorf("读取结果行失败：%w", err)
-		}
-		row := make([]Value, len(columns))
-		for i := range rawValues {
-			var columnType *sql.ColumnType
-			if i < len(columnTypes) {
-				columnType = columnTypes[i]
-			}
-			value, err := decodeValue(rawValues[i], columnType, opts)
-			if err != nil {
-				return nil, fmt.Errorf("解码第 %d 列 %s 失败：%w", i+1, columns[i], err)
-			}
-			row[i] = value
-		}
-		result.Rows = append(result.Rows, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
 // decodeValue 把 database/sql 的标准驱动值转换为统一单元格。普通数字、布尔、
 // 时间都按文本保存，避免后续 JSON 序列化时发生精度或类型变化。
 func decodeValue(raw any, columnType *sql.ColumnType, opts decodeOptions) (Value, error) {

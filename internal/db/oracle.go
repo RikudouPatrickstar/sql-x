@@ -145,20 +145,24 @@ func stageOracleWallet(caFile string) (string, error) {
 }
 
 func (c *oracleConnection) Execute(ctx context.Context, sqlText string) (*Result, error) {
+	return executeCursor(ctx, c.Query, sqlText)
+}
+
+func (c *oracleConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
 	info := sqlscan.Analyze(sqlText)
 	if oracleReturnsRows(info) {
 		rows, err := c.db.QueryContext(ctx, sqlText)
 		if err != nil {
 			return nil, err
 		}
-		return scanRows(rows, oracleDecodeOptions)
+		return newRowsCursor(rows, oracleDecodeOptions)
 	}
 
 	execResult, err := c.db.ExecContext(ctx, sqlText)
 	if err != nil {
 		return nil, err
 	}
-	return resultFromExec(execResult, oracleReportsAffected(info)), nil
+	return newExecCursor(resultFromExec(execResult, oracleReportsAffected(info))), nil
 }
 
 func (c *oracleConnection) Close() error {

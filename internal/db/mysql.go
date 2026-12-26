@@ -82,20 +82,24 @@ func mysqlTLSConfig(cfg Config) (*tls.Config, bool, error) {
 }
 
 func (c *mysqlConnection) Execute(ctx context.Context, sqlText string) (*Result, error) {
+	return executeCursor(ctx, c.Query, sqlText)
+}
+
+func (c *mysqlConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
 	info := sqlscan.Analyze(sqlText)
 	if mysqlReturnsRows(info) {
 		rows, err := c.db.QueryContext(ctx, sqlText)
 		if err != nil {
 			return nil, err
 		}
-		return scanRows(rows, mysqlDecodeOptions)
+		return newRowsCursor(rows, mysqlDecodeOptions)
 	}
 
 	execResult, err := c.db.ExecContext(ctx, sqlText)
 	if err != nil {
 		return nil, err
 	}
-	return resultFromExec(execResult, mysqlReportsAffected(info)), nil
+	return newExecCursor(resultFromExec(execResult, mysqlReportsAffected(info))), nil
 }
 
 func (c *mysqlConnection) Close() error {

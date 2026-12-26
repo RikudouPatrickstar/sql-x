@@ -31,6 +31,7 @@ func TestParseCanonicalCommands(t *testing.T) {
 		{input: `\indexes main.users`, name: "indexes", values: []string{"main.users"}, firstRaw: "main.users"},
 		{input: `\describe "MySchema"."My.Table"`, name: "describe", values: []string{"MySchema.My.Table"}, firstRaw: `"MySchema"."My.Table"`},
 		{input: `\format json`, name: "format", values: []string{"json"}, firstRaw: "json"},
+		{input: `\pager off`, name: "pager", values: []string{"off"}, firstRaw: "off"},
 	}
 
 	for _, tt := range cases {
@@ -87,7 +88,7 @@ func TestHelpListsOnlyCanonicalCommands(t *testing.T) {
 	help := HelpText()
 	for _, name := range []string{
 		"help", "quit", "conninfo", "connections", "connect", "use",
-		"databases", "schemas", "tables", "views", "indexes", "describe", "format",
+		"databases", "schemas", "tables", "views", "indexes", "describe", "format", "pager",
 	} {
 		if !strings.Contains(help, `\`+name) {
 			t.Errorf("全部帮助缺少命令 %q：%q", name, help)

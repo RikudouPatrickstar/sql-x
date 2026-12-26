@@ -187,16 +187,7 @@ func renderTable(result *db.Result) string {
 	for rowIndex := range result.Rows {
 		cells := make([]string, columnCount)
 		for columnIndex := 0; columnIndex < columnCount; columnIndex++ {
-			cell := result.Cell(rowIndex, columnIndex)
-			var text string
-			switch cell.Kind {
-			case db.KindNull:
-				text = "NULL"
-			case db.KindBinary:
-				text = fmt.Sprintf("<%d bytes>", len(cell.Bytes))
-			default:
-				text = escapeCell(cell.Text, false)
-			}
+			text := formatCell(result.Cell(rowIndex, columnIndex), false)
 			cells[columnIndex] = text
 			if width := displayWidth(text); width > widths[columnIndex] {
 				widths[columnIndex] = width
@@ -223,6 +214,19 @@ func renderTable(result *db.Result) string {
 	}
 	out.WriteString(borderText)
 	return out.String()
+}
+
+// formatCell 把单元格转换为表格或 Markdown 中单行显示文本。escapeMarkdown
+// 为 true 时额外转义反斜杠和竖线；全屏查看器的表格布局也复用该规则。
+func formatCell(cell db.Value, escapeMarkdown bool) string {
+	switch cell.Kind {
+	case db.KindNull:
+		return "NULL"
+	case db.KindBinary:
+		return fmt.Sprintf("<%d bytes>", len(cell.Bytes))
+	default:
+		return escapeCell(cell.Text, escapeMarkdown)
+	}
 }
 
 func writeTableRow(out *strings.Builder, cells []string, widths []int) {
@@ -441,15 +445,7 @@ func writeMarkdown(w io.Writer, result *db.Result) error {
 	cells := make([]string, len(result.Columns))
 	for rowIndex := range result.Rows {
 		for columnIndex := range result.Columns {
-			cell := result.Cell(rowIndex, columnIndex)
-			switch cell.Kind {
-			case db.KindNull:
-				cells[columnIndex] = "NULL"
-			case db.KindBinary:
-				cells[columnIndex] = fmt.Sprintf("<%d bytes>", len(cell.Bytes))
-			default:
-				cells[columnIndex] = escapeCell(cell.Text, true)
-			}
+			cells[columnIndex] = formatCell(result.Cell(rowIndex, columnIndex), true)
 		}
 		out.WriteString("| ")
 		out.WriteString(strings.Join(cells, " | "))

@@ -47,20 +47,24 @@ func openSQLite(ctx context.Context, cfg Config) (Connection, error) {
 }
 
 func (c *sqliteConnection) Execute(ctx context.Context, sqlText string) (*Result, error) {
+	return executeCursor(ctx, c.Query, sqlText)
+}
+
+func (c *sqliteConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
 	info := sqlscan.Analyze(sqlText)
 	if sqliteReturnsRows(info) {
 		rows, err := c.db.QueryContext(ctx, sqlText)
 		if err != nil {
 			return nil, err
 		}
-		return scanRows(rows, sqliteDecodeOptions)
+		return newRowsCursor(rows, sqliteDecodeOptions)
 	}
 
 	execResult, err := c.db.ExecContext(ctx, sqlText)
 	if err != nil {
 		return nil, err
 	}
-	return resultFromExec(execResult, sqliteReportsAffected(info)), nil
+	return newExecCursor(resultFromExec(execResult, sqliteReportsAffected(info))), nil
 }
 
 func (c *sqliteConnection) Close() error {

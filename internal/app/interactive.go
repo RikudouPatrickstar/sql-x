@@ -13,6 +13,7 @@ import (
 	"sql-x/internal/config"
 	"sql-x/internal/db"
 	"sql-x/internal/output"
+	"sql-x/internal/pager"
 	"sql-x/internal/repl"
 	"sql-x/internal/sqlscan"
 )
@@ -63,6 +64,10 @@ type interactiveSession struct {
 	stdout     io.Writer
 	stderr     io.Writer
 	setPrompt  func(string)
+
+	pagerMode pagerMode
+	stdinTTY  bool
+	stdoutTTY bool
 }
 
 // applySettings 在成功切换连接后更新设置和提示符。
@@ -102,6 +107,10 @@ func runInteractive(
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
 	}
+	mode := pagerAuto
+	if opts.NoPager {
+		mode = pagerOff
+	}
 	state := &interactiveSession{
 		conn:       conn,
 		settings:   settings,
@@ -109,6 +118,9 @@ func runInteractive(
 		allowWrite: opts.AllowWrite,
 		stdout:     stdout,
 		stderr:     stderr,
+		pagerMode:  mode,
+		stdinTTY:   stdinIsTerminal(stdin),
+		stdoutTTY:  stdoutIsTerminal(stdout),
 	}
 	defer func() {
 		if state.conn != nil {
@@ -129,7 +141,7 @@ func runInteractive(
 	state.setPrompt = session.SetPrompt
 
 	err = session.Run(ctx, func(stmtCtx context.Context, rawSQL string) {
-		handleInteractiveStatement(stmtCtx, state.conn, rawSQL, state.plan, stdout, stderr, state.allowWrite)
+		state.handleStatement(stmtCtx, rawSQL)
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
@@ -138,24 +150,17 @@ func runInteractive(
 	return ExitSuccess
 }
 
-// handleInteractiveStatement 规范化并检查一条交互输入的 SQL，然后带取消能力
-// 执行、输出结果。任何单条语句的错误都只记录到 stderr。
-func handleInteractiveStatement(
-	ctx context.Context,
-	conn db.Connection,
-	rawSQL string,
-	plan output.Plan,
-	stdout, stderr io.Writer,
-	allowWrite bool,
-) {
+// handleStatement 规范化并检查一条交互输入的 SQL，然后带取消能力执行、输出
+// 结果。任何单条语句的错误都只记录到 stderr。
+func (s *interactiveSession) handleStatement(ctx context.Context, rawSQL string) {
 	sqlText, err := sqlscan.Normalize(rawSQL)
 	if err != nil {
-		fmt.Fprintf(stderr, "错误：%v\n", err)
+		fmt.Fprintf(s.stderr, "错误：%v\n", err)
 		return
 	}
-	if !allowWrite {
+	if !s.allowWrite {
 		if err := sqlscan.CheckReadOnly(sqlText, sqlscan.ReadOnlyOptions{Interactive: true}); err != nil {
-			fmt.Fprintf(stderr, "错误：%v\n", err)
+			fmt.Fprintf(s.stderr, "错误：%v\n", err)
 			return
 		}
 	}
@@ -166,25 +171,80 @@ func handleInteractiveStatement(
 	signal.Notify(signals, os.Interrupt)
 	defer signal.Stop(signals)
 
+	usePager := s.pagerEnabled()
 	var result *db.Result
 	canceled, err := executeWithCancel(ctx, signals, func(stmtCtx context.Context) error {
+		if usePager {
+			return s.executePagedStatement(stmtCtx, sqlText)
+		}
 		var execErr error
-		result, execErr = conn.Execute(stmtCtx, sqlText)
+		result, execErr = s.conn.Execute(stmtCtx, sqlText)
 		return execErr
 	})
 	if canceled {
-		fmt.Fprintln(stderr, "查询已取消")
+		fmt.Fprintln(s.stderr, "查询已取消")
 		return
 	}
 	if err != nil {
 		// 数据库驱动返回的原始错误直接输出，不加 sql-x 的“错误：”前缀，
 		// 方便用户区分数据库报错和 sql-x 自身的校验、配置等错误。
-		fmt.Fprintln(stderr, err)
+		fmt.Fprintln(s.stderr, err)
 		return
 	}
-	if err := writeResult(result, plan, stdout, stderr); err != nil {
-		fmt.Fprintf(stderr, "错误：%v\n", err)
+	if usePager {
+		return
 	}
+	if err := writeResult(result, s.plan, s.stdout, s.stderr); err != nil {
+		fmt.Fprintf(s.stderr, "错误：%v\n", err)
+	}
+}
+
+// executePagedStatement 使用游标和全屏查看器执行一条 SQL。用户提前退出时取消
+// 查询上下文并等待游标关闭。查看器初始化失败则回退到普通全量输出。
+func (s *interactiveSession) executePagedStatement(stmtCtx context.Context, sqlText string) error {
+	queryCtx, cancelQuery := context.WithCancel(stmtCtx)
+	defer cancelQuery()
+
+	cursor, err := s.conn.Query(queryCtx, sqlText)
+	if err != nil {
+		return err
+	}
+	if !cursor.HasRowSet() {
+		result := &db.Result{}
+		if affected, ok := cursor.RowsAffected(); ok {
+			result.RowsAffected = affected
+			result.HasRowsAffected = true
+		}
+		_ = cursor.Close()
+		if writeErr := writeResult(result, s.plan, s.stdout, s.stderr); writeErr != nil {
+			fmt.Fprintf(s.stderr, "错误：%v\n", writeErr)
+		}
+		return nil
+	}
+
+	outcome, runErr := pager.Run(pager.Config{
+		Source:        cursor,
+		Format:        s.plan.Format,
+		IncludeHeader: s.plan.IncludeHeader,
+		Context:       stmtCtx,
+		Cancel:        cancelQuery,
+	})
+	if runErr != nil {
+		// 初始化终端失败时游标尚未被读取，回退到原来的完整输出路径。
+		result, drainErr := db.DrainCursor(cursor)
+		if drainErr != nil {
+			return drainErr
+		}
+		if writeErr := writeResult(result, s.plan, s.stdout, s.stderr); writeErr != nil {
+			fmt.Fprintf(s.stderr, "错误：%v\n", writeErr)
+		}
+		return nil
+	}
+	if outcome.Interrupted {
+		return stmtCtx.Err()
+	}
+	reportPagerOutcome(outcome, s.stderr)
+	return nil
 }
 
 // executeWithCancel 调用 fn 执行语句，并在 signals 收到中断信号时取消传给

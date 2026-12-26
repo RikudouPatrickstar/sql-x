@@ -47,8 +47,11 @@ func (c Config) Describe() string {
 }
 
 // Connection 是一次已经建立的数据库连接，支持执行一条 SQL 并返回统一结果。
+// Query 返回逐行游标供交互分页器按需读取；Execute 是读完游标并返回完整结果
+// 的兼容封装。
 type Connection interface {
 	Execute(ctx context.Context, sql string) (*Result, error)
+	Query(ctx context.Context, sql string) (Cursor, error)
 	Close() error
 }
 
@@ -95,6 +98,14 @@ func (c *safeConnection) Execute(ctx context.Context, sql string) (*Result, erro
 		return nil, redactError(err, c.password)
 	}
 	return result, nil
+}
+
+func (c *safeConnection) Query(ctx context.Context, sql string) (Cursor, error) {
+	cursor, err := c.inner.Query(ctx, sql)
+	if err != nil {
+		return nil, redactError(err, c.password)
+	}
+	return &safeCursor{inner: cursor, password: c.password}, nil
 }
 
 func (c *safeConnection) Close() error {

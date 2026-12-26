@@ -56,6 +56,7 @@ type Options struct {
 	Output    string
 	OutputSet bool
 	NoHeader  bool
+	NoPager   bool
 
 	Help    bool
 	Version bool
@@ -82,6 +83,9 @@ func HelpText() string {
   等命令可查看库表、切换连接或切换输出格式。只支持完整反斜杠命令，不提供缩写和点命令。
   输入阶段 Ctrl+C 清空当前输入并回到主提示符，查询或元命令执行期间 Ctrl+C 取消当前操作。
   查询结果直接输出到标准输出，因此交互模式不支持 --output。
+  终端下结果使用内置全屏查看器分页显示：表头固定，↑/↓、PgUp/PgDn、Home/End、
+  G 读完全部、←/→ 按列滚动，q/Esc 退出。退出后不保留全屏画面。
+  可使用 --no-pager 或在会话中用 \\pager auto|on|off 切换分页。
   终端下支持行编辑和历史记录，默认历史文件为 ~/.sql-x_history。
 
 执行选项：
@@ -105,6 +109,7 @@ func HelpText() string {
   -f, --format <FORMAT>            table、csv、tsv、json、jsonl、markdown（默认 table，指定 --output 时默认 csv）
   -o, --output <FILE>              输出文件，使用 - 写入标准输出（交互模式不支持）
       --no-header                  省略 CSV 或 TSV 的表头行
+      --no-pager                   禁用交互模式的内置全屏分页查看器
 
 其他：
   -h, --help                       显示帮助
@@ -156,6 +161,7 @@ func Parse(args []string) (*Options, error) {
 	fs.StringVarP(&opts.Format, "format", "f", "", "输出格式")
 	fs.StringVarP(&opts.Output, "output", "o", "", "输出文件")
 	fs.BoolVar(&opts.NoHeader, "no-header", false, "省略表头")
+	fs.BoolVar(&opts.NoPager, "no-pager", false, "禁用交互模式的内置全屏分页查看器")
 
 	fs.BoolVarP(&opts.Help, "help", "h", false, "显示帮助")
 	fs.BoolVar(&opts.Version, "version", false, "显示版本")

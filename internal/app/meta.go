@@ -13,6 +13,7 @@ import (
 	"sql-x/internal/db"
 	"sql-x/internal/meta"
 	"sql-x/internal/output"
+	"sql-x/internal/pager"
 )
 
 // handleMetaLine 解析并执行一行元命令。查询类命令带 Ctrl+C 取消能力；任何
@@ -63,7 +64,7 @@ func (s *interactiveSession) dispatchMeta(ctx context.Context, invocation meta.I
 		if err := validateArgCount(invocation, 0, 0); err != nil {
 			return false, err
 		}
-		return false, s.metaConnections()
+		return false, s.metaConnections(ctx)
 	case "connect":
 		if err := validateArgCount(invocation, 1, 1); err != nil {
 			return false, err
@@ -109,6 +110,11 @@ func (s *interactiveSession) dispatchMeta(ctx context.Context, invocation meta.I
 			return false, err
 		}
 		return false, s.metaFormat(invocation)
+	case "pager":
+		if err := validateArgCount(invocation, 0, 1); err != nil {
+			return false, err
+		}
+		return false, s.metaPager(invocation)
 	default:
 		return false, fmt.Errorf("未知元命令 %s。使用 \\help 查看全部命令", invocation.Name)
 	}
@@ -200,7 +206,7 @@ func (s *interactiveSession) printCurrentSchema(ctx context.Context) {
 
 // metaConnections 列出配置文件中的命名连接。目标来自配置文件而不是命令行
 // 覆盖或 \use 临时值，因此能清楚展示 \connect 将切换到的位置。
-func (s *interactiveSession) metaConnections() error {
+func (s *interactiveSession) metaConnections(ctx context.Context) error {
 	names, err := config.ConnectionNames(s.settings.ConfigPath)
 	if err != nil {
 		return err
@@ -217,7 +223,7 @@ func (s *interactiveSession) metaConnections() error {
 			db.TextValue(target),
 		})
 	}
-	return s.writeMetaResult(&db.Result{
+	return s.writeMetaResult(ctx, &db.Result{
 		Columns: []string{"name", "current", "target"},
 		Rows:    rows,
 	})
@@ -299,7 +305,7 @@ func (s *interactiveSession) metaDatabases(ctx context.Context, invocation meta.
 	for _, item := range filtered {
 		rows = append(rows, []db.Value{db.TextValue(item.Name), boolResultValue(item.Current)})
 	}
-	return s.writeMetaResult(&db.Result{Columns: []string{"name", "current"}, Rows: rows})
+	return s.writeMetaResult(ctx, &db.Result{Columns: []string{"name", "current"}, Rows: rows})
 }
 
 // metaSchemas 列出 schema 并按可选模式过滤。
@@ -327,7 +333,7 @@ func (s *interactiveSession) metaSchemas(ctx context.Context, invocation meta.In
 	for _, item := range filtered {
 		rows = append(rows, []db.Value{db.TextValue(item.Name), db.TextValue(item.Owner)})
 	}
-	return s.writeMetaResult(&db.Result{Columns: []string{"name", "owner"}, Rows: rows})
+	return s.writeMetaResult(ctx, &db.Result{Columns: []string{"name", "owner"}, Rows: rows})
 }
 
 // metaRelations 列出表或视图，按 schema 和对象模式在客户端过滤。
@@ -359,7 +365,7 @@ func (s *interactiveSession) metaRelations(ctx context.Context, invocation meta.
 	for _, item := range filtered {
 		rows = append(rows, []db.Value{db.TextValue(item.Schema), db.TextValue(item.Name)})
 	}
-	return s.writeMetaResult(&db.Result{Columns: []string{"schema", "name"}, Rows: rows})
+	return s.writeMetaResult(ctx, &db.Result{Columns: []string{"schema", "name"}, Rows: rows})
 }
 
 // metaIndexes 列出全部用户索引或某一张表的索引。指定表名时先在关系列表中
@@ -414,7 +420,7 @@ func (s *interactiveSession) metaIndexes(ctx context.Context, invocation meta.In
 			db.TextValue(strings.Join(item.Columns, ", ")),
 		})
 	}
-	return s.writeMetaResult(&db.Result{
+	return s.writeMetaResult(ctx, &db.Result{
 		Columns: []string{"schema", "table", "name", "unique", "primary", "columns"},
 		Rows:    rows,
 	})
@@ -459,7 +465,7 @@ func (s *interactiveSession) metaDescribe(ctx context.Context, invocation meta.I
 			boolResultValue(column.PrimaryKey),
 		})
 	}
-	return s.writeMetaResult(&db.Result{
+	return s.writeMetaResult(ctx, &db.Result{
 		Columns: []string{"position", "column", "type", "nullable", "default", "primary_key"},
 		Rows:    rows,
 	})
@@ -481,9 +487,51 @@ func (s *interactiveSession) metaFormat(invocation meta.Invocation) error {
 	return nil
 }
 
-// writeMetaResult 按当前会话的输出计划写出元命令结果集及状态摘要。
-func (s *interactiveSession) writeMetaResult(result *db.Result) error {
-	return writeResult(result, s.plan, s.stdout, s.stderr)
+// metaPager 查看或切换当前会话的分页查看器模式。
+func (s *interactiveSession) metaPager(invocation meta.Invocation) error {
+	if len(invocation.Args) == 0 {
+		fmt.Fprintf(s.stderr, "当前分页模式：%s\n可选值：auto、on、off\n", s.pagerMode)
+		return nil
+	}
+	mode := pagerMode(strings.ToLower(strings.TrimSpace(invocation.Args[0].Value)))
+	switch mode {
+	case pagerAuto, pagerOn, pagerOff:
+	default:
+		return fmt.Errorf("未知的分页模式 %q（可选值：auto、on、off）", invocation.Args[0].Value)
+	}
+	s.pagerMode = mode
+	fmt.Fprintf(s.stderr, "分页模式已切换为 %s\n", mode)
+	return nil
+}
+
+// writeMetaResult 按当前会话的输出计划写出元命令结果集及状态摘要。终端下启用
+// 查看器时使用内存结果数据源，与 SQL 查询共用同一个分页界面。
+func (s *interactiveSession) writeMetaResult(ctx context.Context, result *db.Result) error {
+	if !result.HasRowSet() || !s.pagerEnabled() {
+		return writeResult(result, s.plan, s.stdout, s.stderr)
+	}
+	source := newResultRowSource(result)
+	outcome, runErr := pager.Run(pager.Config{
+		Source:        source,
+		Format:        s.plan.Format,
+		IncludeHeader: s.plan.IncludeHeader,
+		Context:       ctx,
+	})
+	if runErr != nil {
+		return writeResult(result, s.plan, s.stdout, s.stderr)
+	}
+	if outcome.Interrupted {
+		return ctx.Err()
+	}
+	if outcome.Error != nil {
+		return outcome.Error
+	}
+	if outcome.Completed {
+		fmt.Fprintf(s.stderr, "返回 %d 行\n", outcome.Loaded)
+	} else {
+		fmt.Fprintf(s.stderr, "已退出查看器，已读取 %d 行（结果未全部读取）\n", outcome.Loaded)
+	}
+	return nil
 }
 
 // inspector 获取当前连接的元数据查询能力。

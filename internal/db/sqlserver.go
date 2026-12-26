@@ -104,6 +104,10 @@ func sqlServerConnConfigs(cfg Config) (msdsn.Config, *msdsn.Config, error) {
 }
 
 func (c *sqlServerConnection) Execute(ctx context.Context, sqlText string) (*Result, error) {
+	return executeCursor(ctx, c.Query, sqlText)
+}
+
+func (c *sqlServerConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
 	info := sqlscan.Analyze(sqlText)
 	if sqlServerIsDML(info) {
 		// 常见 DML 走 Exec 以获取受影响行数；该路径不保留 OUTPUT 子句等返回的行集。
@@ -111,7 +115,7 @@ func (c *sqlServerConnection) Execute(ctx context.Context, sqlText string) (*Res
 		if err != nil {
 			return nil, err
 		}
-		return resultFromExec(execResult, true), nil
+		return newExecCursor(resultFromExec(execResult, true)), nil
 	}
 
 	// 其余语句走查询路径，保留结果集（包括零行结果集）以及列元数据。
@@ -119,7 +123,7 @@ func (c *sqlServerConnection) Execute(ctx context.Context, sqlText string) (*Res
 	if err != nil {
 		return nil, err
 	}
-	return scanRows(rows, sqlServerDecodeOptions)
+	return newRowsCursor(rows, sqlServerDecodeOptions)
 }
 
 func (c *sqlServerConnection) Close() error {

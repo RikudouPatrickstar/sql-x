@@ -63,20 +63,24 @@ func postgresConnConfig(cfg Config) (*pgx.ConnConfig, error) {
 }
 
 func (c *postgresConnection) Execute(ctx context.Context, sqlText string) (*Result, error) {
+	return executeCursor(ctx, c.Query, sqlText)
+}
+
+func (c *postgresConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
 	info := sqlscan.Analyze(sqlText)
 	if postgresReturnsRows(info) {
 		rows, err := c.db.QueryContext(ctx, sqlText)
 		if err != nil {
 			return nil, err
 		}
-		return scanRows(rows, postgresDecodeOptions)
+		return newRowsCursor(rows, postgresDecodeOptions)
 	}
 
 	execResult, err := c.db.ExecContext(ctx, sqlText)
 	if err != nil {
 		return nil, err
 	}
-	return resultFromExec(execResult, postgresReportsAffected(info)), nil
+	return newExecCursor(resultFromExec(execResult, postgresReportsAffected(info))), nil
 }
 
 func (c *postgresConnection) Close() error {

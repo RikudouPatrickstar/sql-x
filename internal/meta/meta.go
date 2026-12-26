@@ -97,6 +97,12 @@ var commands = []Command{
 		Summary: "查看或切换当前会话的输出格式",
 		Details: "可选值与 --format 相同：table、csv、tsv、json、jsonl（别名 ndjson）、markdown。切换只影响本次交互会话，不会改动启动参数。",
 	},
+	{
+		Name:    "pager",
+		Usage:   `\pager [auto|on|off]`,
+		Summary: "查看或切换交互模式的分页查看器",
+		Details: "auto 在终端交互模式下启用内置全屏查看器。off 或启动参数 --no-pager 直接输出到终端。on 同样需要标准输入输出都是终端。切换只影响本次交互会话。",
+	},
 }
 
 // Commands 返回全部元命令定义的副本。
