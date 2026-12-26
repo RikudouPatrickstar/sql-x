@@ -64,6 +64,117 @@ sql-x -e "SELECT 1" --connection prod --host 10.0.0.8
 
 SQLite 的 `path` 除 `:memory:` 外必须是已存在的数据库文件，不会自动创建新文件。
 
+## 常用参数组合
+
+本节用 `prod` 表示配置文件中的网络数据库连接名，`local` 表示 SQLite 连接名，实际使用时替换为自己的连接名。没有配置文件时可以用 `--no-config` 和连接参数直接连接，例如：
+
+```bash
+sql-x -e "SELECT 1 AS n" --no-config --driver sqlite --path :memory:
+```
+
+### 输入来源
+
+```bash
+# 直接执行 SQL
+sql-x -e "SELECT 1" --connection prod
+
+# 执行 SQL 文件
+sql-x report.sql --connection prod
+
+# 从标准输入读取 SQL，必须显式写 -
+cat query.sql | sql-x - --connection prod
+
+# 进入交互模式
+sql-x -i --connection prod
+```
+
+### 输出与文件
+
+```bash
+# 标准输出是终端时默认显示表格，否则默认输出 CSV
+sql-x -e "SELECT 1 AS n" --connection prod
+sql-x -e "SELECT 1 AS n" --connection prod | cat
+
+# 显式指定导出格式
+sql-x -e "SELECT 1 AS n" --connection prod --format json
+
+# 写入文件，省略格式时默认 CSV，扩展名不会决定格式
+sql-x -e "SELECT 1 AS n" --connection prod --output result.csv
+sql-x -e "SELECT 1 AS n" --connection prod --output result.json --format json
+
+# 省略 CSV 或 TSV 表头
+sql-x -e "SELECT 1 AS n" --connection prod --format csv --no-header
+
+# 最多输出 5 行
+sql-x -e "SELECT * FROM big_table" --connection prod --format csv --max-rows 5
+```
+
+### 连接与配置
+
+```bash
+# 指定配置文件并选择命名连接
+sql-x -e "SELECT 1" --config ./sql-x.yaml --connection prod
+
+# 在同驱动连接上覆盖单个字段
+sql-x -e "SELECT 1" --connection prod --password other
+
+# 清空继承的 CA 文件后切换 TLS 模式
+sql-x -e "SELECT 1" --connection prod --tls-mode require --tls-ca ""
+
+# 清除继承的 host 和端口，回到默认值
+sql-x -e "SELECT 1" --connection prod --host "" --port 0
+
+# 配置默认连接是 postgres 时，用 SQLite 临时连接
+sql-x -e "SELECT 1" --driver sqlite --path :memory:
+
+# 不读取任何配置文件，只用命令行参数
+sql-x -e "SELECT 1" --no-config --driver sqlite --path :memory:
+```
+
+### 只读与写操作
+
+```bash
+# 默认只读，写语句会被拒绝并提示添加 --allow-write
+sql-x -e "CREATE TABLE t (id INT)" --no-config --driver sqlite --path :memory:
+
+# 显式允许写操作
+sql-x -e "CREATE TABLE t (id INT)" --no-config --driver sqlite --path :memory: --allow-write
+```
+
+### 交互模式
+
+```bash
+# 未提供 SQL 且标准输入是终端时自动进入交互模式
+sql-x --connection prod
+
+# 交互模式也可以读取管道输入
+printf 'SELECT 1;\n\\quit\n' | sql-x -i --connection prod
+
+# 禁用内置全屏分页查看器
+sql-x -i --no-pager --connection prod
+```
+
+交互模式中切换数据库使用 `\use`，切换命名连接使用 `\connect`，不支持启动参数 `USE`。
+
+### 常见错误组合
+
+- `sql-x query.sql -e "SELECT 1"`：SQL 文件和 `-e` 只能提供一个。
+- `sql-x -e "SELECT 1" -i`：`-e` 和 `-i` 不能同时使用。
+- `cat query.sql | sql-x`：非终端输入没有指定 SQL 来源，需要写成 `sql-x -`。
+- `sql-x --no-config --connection prod -e "SELECT 1"`：两个选项互斥。
+- `sql-x --connection prod --driver sqlite --path :memory: -e "SELECT 1"`：`prod` 的驱动与 `--driver sqlite` 冲突。
+- `sql-x -e "SELECT 1" --format table | cat`：非终端不能使用 `table`。
+- `sql-x -e "SELECT 1" --format table --output out.txt`：`table` 不能与 `--output` 同时使用。
+- `sql-x -i --format csv --connection prod`：交互模式只支持 `table`。
+- `sql-x -i --output out.txt --connection prod`：交互模式不支持 `--output`。
+- `sql-x -i --max-rows 10 --connection prod`：交互模式不支持 `--max-rows`。
+- `sql-x -e "SELECT 1" --format json --no-header`：`--no-header` 只适用于 CSV 和 TSV。
+- `sql-x -e "SELECT 1" --no-header`：终端默认使用 `table`，需要显式指定 `--format csv --no-header`。
+- `sql-x -e "SELECT 1" --max-rows 0`：`--max-rows` 必须为正整数。
+- `sql-x -e "SELECT 1" --connect-timeout 15`：连接超时必须带单位，如 `15s`。
+- `sql-x -e "CREATE TABLE t (id INT)" --connection prod`：默认只读，写操作需要 `--allow-write`。
+- `sql-x -e "USE other_db" --connection prod`：非交互模式不支持 `USE`，请使用 `--database` 或选择对应连接。
+
 ## 用法
 
 ```text
