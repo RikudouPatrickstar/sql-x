@@ -66,8 +66,10 @@ func (c *postgresConnection) Execute(ctx context.Context, sqlText string) (*Resu
 	return executeCursor(ctx, c.Query, sqlText)
 }
 
+var postgresSQLScanner = mustSQLScanner(sqlscan.DialectPostgres)
+
 func (c *postgresConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
-	info := sqlscan.Analyze(sqlText)
+	info := postgresSQLScanner.Analyze(sqlText)
 	if postgresReturnsRows(info) {
 		rows, err := c.db.QueryContext(ctx, sqlText)
 		if err != nil {

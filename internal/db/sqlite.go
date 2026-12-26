@@ -50,8 +50,10 @@ func (c *sqliteConnection) Execute(ctx context.Context, sqlText string) (*Result
 	return executeCursor(ctx, c.Query, sqlText)
 }
 
+var sqliteSQLScanner = mustSQLScanner(sqlscan.DialectSQLite)
+
 func (c *sqliteConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
-	info := sqlscan.Analyze(sqlText)
+	info := sqliteSQLScanner.Analyze(sqlText)
 	if sqliteReturnsRows(info) {
 		rows, err := c.db.QueryContext(ctx, sqlText)
 		if err != nil {

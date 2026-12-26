@@ -9,13 +9,26 @@ import (
 	"testing"
 )
 
+func newTestScanner(t *testing.T, dialect Dialect) *Scanner {
+	t.Helper()
+	if dialect == "" {
+		dialect = DialectGeneric
+	}
+	scanner, err := NewScanner(dialect)
+	if err != nil {
+		t.Fatalf("NewScanner(%q) 返回错误：%v", dialect, err)
+	}
+	return scanner
+}
+
 func TestNormalize(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		raw  string
-		want string
+		name    string
+		dialect Dialect
+		raw     string
+		want    string
 	}{
 		{
 			name: "去除末尾空白与分号",
@@ -38,12 +51,12 @@ func TestNormalize(t *testing.T) {
 			want: "SELECT 1",
 		},
 		{
-			name: "去除嵌套块注释",
+			name: "去除嵌套块注释", dialect: DialectPostgres,
 			raw:  "SELECT 1 /* 外层 /* 嵌套 ; */ 仍在注释中 */ ;",
 			want: "SELECT 1",
 		},
 		{
-			name: "去除井号注释",
+			name: "去除井号注释", dialect: DialectMySQL,
 			raw:  "SELECT 1 # MySQL 风格注释\n;",
 			want: "SELECT 1",
 		},
@@ -58,32 +71,32 @@ func TestNormalize(t *testing.T) {
 			want: "SELECT 'it''s; fine'",
 		},
 		{
-			name: "保留带引号标识符中的分号",
+			name: "保留带引号标识符中的分号", dialect: DialectSQLite,
 			raw:  "SELECT \"a;b\", `c;d`, [e;f] FROM t;",
 			want: "SELECT \"a;b\", `c;d`, [e;f] FROM t",
 		},
 		{
-			name: "处理反斜杠转义引号",
+			name: "处理反斜杠转义引号", dialect: DialectMySQL,
 			raw:  `SELECT 'it\'s; ok';`,
 			want: `SELECT 'it\'s; ok'`,
 		},
 		{
-			name: "反斜杠位于 PostgreSQL 标准字符串末尾时不吞掉后续内容",
+			name: "反斜杠位于 PostgreSQL 标准字符串末尾时不吞掉后续内容", dialect: DialectPostgres,
 			raw:  `SELECT 'C:\' AS path;`,
 			want: `SELECT 'C:\' AS path`,
 		},
 		{
-			name: "带标签的 dollar quote",
+			name: "带标签的 dollar quote", dialect: DialectPostgres,
 			raw:  "DO $body$ BEGIN PERFORM 1; END; $body$;",
 			want: "DO $body$ BEGIN PERFORM 1; END; $body$",
 		},
 		{
-			name: "无标签 dollar quote",
+			name: "无标签 dollar quote", dialect: DialectPostgres,
 			raw:  "SELECT $$a;b$$;",
 			want: "SELECT $$a;b$$",
 		},
 		{
-			name: "占位符不是 dollar quote",
+			name: "占位符不是 dollar quote", dialect: DialectPostgres,
 			raw:  "SELECT $1;",
 			want: "SELECT $1",
 		},
@@ -97,7 +110,8 @@ func TestNormalize(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := Normalize(tt.raw)
+			scanner := newTestScanner(t, tt.dialect)
+			got, err := scanner.Normalize(tt.raw)
 			if err != nil {
 				t.Fatalf("Normalize() 返回错误：%v", err)
 			}
@@ -151,10 +165,27 @@ func TestIsComplete(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := IsComplete(tt.sql); got != tt.want {
+			scanner := newTestScanner(t, dialectForCompleteCase(tt.name))
+			if got := scanner.IsComplete(tt.sql); got != tt.want {
 				t.Fatalf("IsComplete(%q) = %v，期望 %v", tt.sql, got, tt.want)
 			}
 		})
+	}
+}
+
+// dialectForCompleteCase 为依赖特定词法规则的完整性用例选择方言。
+func dialectForCompleteCase(name string) Dialect {
+	switch name {
+	case "未闭合反引号", "未闭合方括号":
+		return DialectSQLite
+	case "反斜杠转义":
+		return DialectMySQL
+	case "PostgreSQL 标准字符串末尾反斜杠", "dollar quote 内分号", "dollar quote 闭合后分号",
+		"带标签 dollar quote", "未闭合 dollar quote", "占位符不是 dollar quote",
+		"未闭合嵌套块注释", "嵌套块注释闭合":
+		return DialectPostgres
+	default:
+		return DialectGeneric
 	}
 }
 
@@ -167,7 +198,7 @@ func TestNormalizeRejectsInvalidInput(t *testing.T) {
 		";;;",
 		"-- 只有注释\n/* 另一个注释 */",
 	} {
-		if _, err := Normalize(raw); err == nil || !strings.Contains(err.Error(), "SQL 为空") {
+		if _, err := newTestScanner(t, DialectGeneric).Normalize(raw); err == nil || !strings.Contains(err.Error(), "SQL 为空") {
 			t.Errorf("Normalize(%q) 应提示 SQL 为空，实际错误：%v", raw, err)
 		}
 	}
@@ -177,7 +208,7 @@ func TestNormalizeRejectsInvalidInput(t *testing.T) {
 		"SELECT 1; -- 注释\nSELECT 2;",
 		";SELECT 1",
 	} {
-		if _, err := Normalize(raw); err == nil || !strings.Contains(err.Error(), "一次只能执行一条") {
+		if _, err := newTestScanner(t, DialectGeneric).Normalize(raw); err == nil || !strings.Contains(err.Error(), "一次只能执行一条") {
 			t.Errorf("Normalize(%q) 应提示只能执行一条语句，实际错误：%v", raw, err)
 		}
 	}
@@ -186,25 +217,29 @@ func TestNormalizeRejectsInvalidInput(t *testing.T) {
 func TestEnsureReadOnlyAcceptsQueries(t *testing.T) {
 	t.Parallel()
 
-	for _, sql := range []string{
-		"SELECT * FROM users",
-		"-- 注释中的 DELETE\nSELECT 'DELETE FROM users' AS text",
-		"SELECT \"update\", [delete] FROM t",
-		"SELECT $$DELETE FROM users$$ AS body",
-		"WITH recent AS (SELECT * FROM users) SELECT * FROM recent",
-		"VALUES (1), (2)",
-		"TABLE users",
-		"SHOW TABLES",
-		"DESCRIBE users",
-		"DESC users",
-		"EXPLAIN ANALYZE SELECT * FROM users",
-		"PRAGMA table_info(users)",
-		"PRAGMA main.table_info(users)",
-		"PRAGMA main.user_version",
-		"PRAGMA integrity_check(10)",
-	} {
-		if err := EnsureReadOnly(sql); err != nil {
-			t.Errorf("应允许只读语句 %q：%v", sql, err)
+	tests := []struct {
+		sql     string
+		dialect Dialect
+	}{
+		{"SELECT * FROM users", DialectGeneric},
+		{"-- 注释中的 DELETE\nSELECT 'DELETE FROM users' AS text", DialectGeneric},
+		{"SELECT \"update\", [delete] FROM t", DialectSQLite},
+		{"SELECT $$DELETE FROM users$$ AS body", DialectPostgres},
+		{"WITH recent AS (SELECT * FROM users) SELECT * FROM recent", DialectGeneric},
+		{"VALUES (1), (2)", DialectGeneric},
+		{"TABLE users", DialectGeneric},
+		{"SHOW TABLES", DialectMySQL},
+		{"DESCRIBE users", DialectMySQL},
+		{"DESC users", DialectMySQL},
+		{"EXPLAIN ANALYZE SELECT * FROM users", DialectGeneric},
+		{"PRAGMA table_info(users)", DialectSQLite},
+		{"PRAGMA main.table_info(users)", DialectSQLite},
+		{"PRAGMA main.user_version", DialectSQLite},
+		{"PRAGMA integrity_check(10)", DialectSQLite},
+	}
+	for _, tt := range tests {
+		if err := newTestScanner(t, tt.dialect).EnsureReadOnly(tt.sql); err != nil {
+			t.Errorf("应允许只读语句 %q：%v", tt.sql, err)
 		}
 	}
 }
@@ -243,7 +278,7 @@ func TestEnsureReadOnlyRejectsWrites(t *testing.T) {
 		"PRAGMA wal_checkpoint",
 		"PRAGMA main.user_version = 2",
 	} {
-		err := EnsureReadOnly(sql)
+		err := newTestScanner(t, DialectGeneric).EnsureReadOnly(sql)
 		if err == nil {
 			t.Errorf("应拒绝写语句 %q", sql)
 			continue
@@ -257,7 +292,7 @@ func TestEnsureReadOnlyRejectsWrites(t *testing.T) {
 func TestEnsureReadOnlyRejectsUnknownAndMultipleStatements(t *testing.T) {
 	t.Parallel()
 
-	err := EnsureReadOnly("SELEC 1")
+	err := newTestScanner(t, DialectGeneric).EnsureReadOnly("SELEC 1")
 	if err == nil || !strings.Contains(err.Error(), "无法识别的语句（SELEC），请检查拼写") {
 		t.Fatalf("未知语句错误不符合预期：%v", err)
 	}
@@ -265,13 +300,13 @@ func TestEnsureReadOnlyRejectsUnknownAndMultipleStatements(t *testing.T) {
 		t.Fatalf("疑似拼写错误不应提示 --allow-write，实际：%v", err)
 	}
 
-	if err := EnsureReadOnly("SELECT 1; SELECT 2"); err == nil || !strings.Contains(err.Error(), "一次只能执行一条") {
+	if err := newTestScanner(t, DialectGeneric).EnsureReadOnly("SELECT 1; SELECT 2"); err == nil || !strings.Contains(err.Error(), "一次只能执行一条") {
 		t.Fatalf("多条语句应被拒绝，实际：%v", err)
 	}
-	if err := EnsureReadOnly("SELECT 1; DELETE FROM users"); err == nil || !strings.Contains(err.Error(), "一次只能执行一条") {
+	if err := newTestScanner(t, DialectGeneric).EnsureReadOnly("SELECT 1; DELETE FROM users"); err == nil || !strings.Contains(err.Error(), "一次只能执行一条") {
 		t.Fatalf("多条语句应被拒绝，实际：%v", err)
 	}
-	if err := EnsureReadOnly("-- 只有注释"); err == nil {
+	if err := newTestScanner(t, DialectGeneric).EnsureReadOnly("-- 只有注释"); err == nil {
 		t.Fatal("仅含注释的输入应被拒绝")
 	}
 }
@@ -425,7 +460,7 @@ func TestEnsureReadOnlyDedicatedHints(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			err := CheckReadOnly(tt.sql, ReadOnlyOptions{Interactive: tt.interactive})
+			err := newTestScanner(t, DialectGeneric).CheckReadOnly(tt.sql, ReadOnlyOptions{Interactive: tt.interactive})
 			if err == nil {
 				t.Fatalf("应拒绝语句 %q", tt.sql)
 			}
@@ -470,7 +505,7 @@ func TestAnalyze(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := Analyze(tt.sql)
+			got := newTestScanner(t, DialectGeneric).Analyze(tt.sql)
 			if got.FirstKeyword != tt.first || got.MainKeyword != tt.main || got.HasReturning != tt.returning {
 				t.Fatalf("Analyze(%q) = %+v，期望 first=%q main=%q returning=%v", tt.sql, got, tt.first, tt.main, tt.returning)
 			}
@@ -487,7 +522,7 @@ func TestReadSources(t *testing.T) {
 	if err := os.WriteFile(validPath, []byte("\uFEFFSELECT 1;\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Read(validPath, nil)
+	got, err := newTestScanner(t, DialectGeneric).Read(validPath, nil)
 	if err != nil {
 		t.Fatalf("Read(文件) 返回错误：%v", err)
 	}
@@ -495,7 +530,7 @@ func TestReadSources(t *testing.T) {
 		t.Fatalf("Read(文件) = %q，期望 %q", got, "SELECT 1")
 	}
 
-	got, err = Read("-", bytes.NewBufferString("SELECT 2; -- 末尾注释"))
+	got, err = newTestScanner(t, DialectGeneric).Read("-", bytes.NewBufferString("SELECT 2; -- 末尾注释"))
 	if err != nil {
 		t.Fatalf("Read(标准输入) 返回错误：%v", err)
 	}
@@ -504,7 +539,7 @@ func TestReadSources(t *testing.T) {
 	}
 
 	missing := filepath.Join(dir, "missing.sql")
-	if _, err := Read(missing, nil); err == nil || !strings.Contains(err.Error(), "读取 SQL 文件") {
+	if _, err := newTestScanner(t, DialectGeneric).Read(missing, nil); err == nil || !strings.Contains(err.Error(), "读取 SQL 文件") {
 		t.Fatalf("读取不存在的文件应报错，实际：%v", err)
 	}
 
@@ -512,12 +547,12 @@ func TestReadSources(t *testing.T) {
 	if err := os.WriteFile(invalidPath, []byte{0xff, 0xfe}, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Read(invalidPath, nil); err == nil || !strings.Contains(err.Error(), "有效的 UTF-8") {
+	if _, err := newTestScanner(t, DialectGeneric).Read(invalidPath, nil); err == nil || !strings.Contains(err.Error(), "有效的 UTF-8") {
 		t.Fatalf("非法 UTF-8 文件应报错，实际：%v", err)
 	}
 
 	// 返回的错误应该可以通过 errors.Is 识别底层原因（文件不存在）。
-	_, err = Read(missing, nil)
+	_, err = newTestScanner(t, DialectGeneric).Read(missing, nil)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("读取失败时未保留底层错误：%v", err)
 	}
@@ -526,7 +561,7 @@ func TestReadSources(t *testing.T) {
 func TestNormalizeInline(t *testing.T) {
 	t.Parallel()
 
-	got, err := NormalizeInline("  SELECT 3; ")
+	got, err := newTestScanner(t, DialectGeneric).NormalizeInline("  SELECT 3; ")
 	if err != nil {
 		t.Fatalf("NormalizeInline() 返回错误：%v", err)
 	}
@@ -534,13 +569,177 @@ func TestNormalizeInline(t *testing.T) {
 		t.Fatalf("NormalizeInline() = %q", got)
 	}
 
-	if _, err := NormalizeInline("  ;  "); err == nil {
+	if _, err := newTestScanner(t, DialectGeneric).NormalizeInline("  ;  "); err == nil {
 		t.Fatal("空 SQL 应被拒绝")
 	}
-	if _, err := NormalizeInline("SELECT 1; SELECT 2"); err == nil {
+	if _, err := newTestScanner(t, DialectGeneric).NormalizeInline("SELECT 1; SELECT 2"); err == nil {
 		t.Fatal("多条语句应被拒绝")
 	}
-	if _, err := NormalizeInline(string([]byte{0xff})); err == nil {
+	if _, err := newTestScanner(t, DialectGeneric).NormalizeInline(string([]byte{0xff})); err == nil {
 		t.Fatal("非法 UTF-8 应被拒绝")
 	}
+}
+
+func TestNewScannerRejectsUnknownDialect(t *testing.T) {
+	t.Parallel()
+
+	if _, err := NewScanner(Dialect("unknown")); err == nil || !strings.Contains(err.Error(), "不支持的 SQL 方言") {
+		t.Fatalf("未知方言应报错，实际：%v", err)
+	}
+}
+
+func TestDialectLexicalDifferences(t *testing.T) {
+	t.Parallel()
+
+	postgres := newTestScanner(t, DialectPostgres)
+	mysql := newTestScanner(t, DialectMySQL)
+	mariadb := newTestScanner(t, DialectMariaDB)
+	sqlite := newTestScanner(t, DialectSQLite)
+	sqlserver := newTestScanner(t, DialectSQLServer)
+	oracle := newTestScanner(t, DialectOracle)
+	generic := newTestScanner(t, DialectGeneric)
+
+	t.Run("井号注释", func(t *testing.T) {
+		sql := "SELECT 1 # 2; DELETE FROM users"
+		if err := mysql.CheckReadOnly(sql, ReadOnlyOptions{}); err != nil {
+			t.Fatalf("MySQL 应将井号后内容视为注释：%v", err)
+		}
+		if err := postgres.CheckReadOnly(sql, ReadOnlyOptions{}); err == nil {
+			t.Fatal("PostgreSQL 不应将井号视为注释")
+		}
+		if got, err := mysql.Normalize("SELECT 1 # 注释\n;"); err != nil || got != "SELECT 1" {
+			t.Fatalf("MySQL 应去除井号末尾注释：got=%q err=%v", got, err)
+		}
+		if got, err := postgres.Normalize("SELECT 1 # 2;"); err != nil || got != "SELECT 1 # 2" {
+			t.Fatalf("PostgreSQL 井号是运算符，不应当注释清理：got=%q err=%v", got, err)
+		}
+		if err := sqlserver.CheckReadOnly("SELECT 1 # ; DELETE FROM users", ReadOnlyOptions{}); err == nil {
+			t.Fatal("SQL Server 不应将井号视为注释")
+		}
+		if err := sqlserver.CheckReadOnly("SELECT * FROM #temp", ReadOnlyOptions{}); err != nil {
+			t.Fatalf("SQL Server 应支持临时表标识符：%v", err)
+		}
+	})
+
+	t.Run("双横线注释", func(t *testing.T) {
+		if err := mysql.CheckReadOnly("SELECT 1--2; DELETE FROM users", ReadOnlyOptions{}); err == nil {
+			t.Fatal("MySQL 的 -- 后不是空白时不应视为注释")
+		}
+		if err := mysql.CheckReadOnly("SELECT 1 -- 注释\n; DELETE FROM users", ReadOnlyOptions{}); err == nil {
+			t.Fatal("MySQL 的 -- 后是空白时应视为注释并识别后续写语句")
+		}
+		if err := postgres.CheckReadOnly("SELECT 1--2; DELETE FROM users", ReadOnlyOptions{}); err != nil {
+			t.Fatalf("PostgreSQL 的 -- 不要求后跟空白：%v", err)
+		}
+	})
+
+	t.Run("块注释嵌套", func(t *testing.T) {
+		sql := "SELECT 1 /* 外层 /* 内层 */ ; DELETE FROM users */"
+		if err := postgres.CheckReadOnly(sql, ReadOnlyOptions{}); err != nil {
+			t.Fatalf("PostgreSQL 应嵌套跳过块注释：%v", err)
+		}
+		if err := mysql.CheckReadOnly(sql, ReadOnlyOptions{}); err == nil {
+			t.Fatal("MySQL 块注释不嵌套，应识别出注释后的写语句")
+		}
+	})
+
+	t.Run("MySQL 可执行注释", func(t *testing.T) {
+		for _, sql := range []string{
+			"SELECT 1 /*! DELETE FROM users */",
+			"SELECT 1 /*!50000 DELETE FROM users */",
+			"SELECT 1 /*M!100000 DELETE FROM users */",
+		} {
+			if err := mysql.CheckReadOnly(sql, ReadOnlyOptions{}); err == nil {
+				t.Errorf("MySQL 应识别可执行注释中的写操作：%s", sql)
+			}
+			if err := mariadb.CheckReadOnly(sql, ReadOnlyOptions{}); err == nil {
+				t.Errorf("MariaDB 应识别可执行注释中的写操作：%s", sql)
+			}
+			if err := postgres.CheckReadOnly(sql, ReadOnlyOptions{}); err != nil {
+				t.Errorf("PostgreSQL 应把该语法当作普通注释：%s：%v", sql, err)
+			}
+		}
+		if got, err := mysql.Normalize("SELECT 1 /*!50000 + 1 */;"); err != nil || got != "SELECT 1 /*!50000 + 1 */" {
+			t.Fatalf("可执行注释应作为代码保留：got=%q err=%v", got, err)
+		}
+		if err := mysql.CheckReadOnly("SELECT 1 /*! ; DELETE FROM users */", ReadOnlyOptions{}); err == nil {
+			t.Fatal("可执行注释中的分号应参与多语句检查")
+		}
+	})
+
+	t.Run("字符串反斜杠转义", func(t *testing.T) {
+		sql := `SELECT 'it\'s; DELETE FROM users'`
+		if err := mysql.CheckReadOnly(sql, ReadOnlyOptions{}); err != nil {
+			t.Fatalf("MySQL 应支持反斜杠转义：%v", err)
+		}
+		if err := postgres.CheckReadOnly("SELECT E'it\\'s; DELETE FROM users'", ReadOnlyOptions{}); err != nil {
+			t.Fatalf("PostgreSQL E 字符串应支持反斜杠转义：%v", err)
+		}
+		if err := postgres.CheckReadOnly(sql, ReadOnlyOptions{}); err == nil {
+			t.Fatal("PostgreSQL 标准字符串不应把反斜杠当转义")
+		}
+	})
+
+	t.Run("反引号与方括号标识符", func(t *testing.T) {
+		if got, err := sqlite.Normalize("SELECT `a;b`, [c;d] FROM t;"); err != nil || got != "SELECT `a;b`, [c;d] FROM t" {
+			t.Fatalf("SQLite 应识别反引号和方括号标识符：got=%q err=%v", got, err)
+		}
+		if _, err := postgres.Normalize("SELECT [a;b] FROM t;"); err == nil {
+			t.Fatal("PostgreSQL 不应把方括号视为标识符引用")
+		}
+		if _, err := postgres.Normalize("SELECT `a;b` FROM t;"); err == nil {
+			t.Fatal("PostgreSQL 不应把反引号视为引用")
+		}
+		if _, err := generic.Normalize("SELECT `a;b` FROM t;"); err == nil {
+			t.Fatal("通用方言不应识别反引号引用")
+		}
+	})
+
+	t.Run("Oracle q 引用", func(t *testing.T) {
+		if err := oracle.CheckReadOnly("SELECT q'[DELETE FROM users;]' FROM dual", ReadOnlyOptions{}); err != nil {
+			t.Fatalf("Oracle 应识别 q 引用：%v", err)
+		}
+		if err := oracle.CheckReadOnly("SELECT nq'{DELETE FROM users;}' FROM dual", ReadOnlyOptions{}); err != nil {
+			t.Fatalf("Oracle 应识别 nq 引用：%v", err)
+		}
+		if !oracle.IsComplete("SELECT q'[a;]' FROM dual;") {
+			t.Fatal("闭合的 Oracle q 引用应判定输入完整")
+		}
+		if oracle.IsComplete("SELECT q'[a;") {
+			t.Fatal("未闭合的 Oracle q 引用不应判定输入完整")
+		}
+		if got, err := oracle.Normalize("SELECT q'[a;b]' FROM dual;"); err != nil || got != "SELECT q'[a;b]' FROM dual" {
+			t.Fatalf("Oracle q 引用规范化不符合预期：got=%q err=%v", got, err)
+		}
+	})
+}
+
+func FuzzScannerDoesNotPanic(f *testing.F) {
+	for _, seed := range []string{
+		"SELECT 1;",
+		"SELECT 'it\\'s; -- x",
+		"/* outer /* inner */",
+		"/*!50000 DELETE FROM t */",
+		"SELECT $tag$a;b$tag$;",
+		"SELECT q'[a;b]' FROM dual;",
+		"SELECT [a;b], `c;d` FROM t;",
+		"SELECT E'\\';",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, sql string) {
+		for _, dialect := range []Dialect{
+			DialectGeneric, DialectPostgres, DialectMySQL, DialectMariaDB,
+			DialectSQLite, DialectSQLServer, DialectOracle,
+		} {
+			scanner, err := NewScanner(dialect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = scanner.Normalize(sql)
+			_ = scanner.IsComplete(sql)
+			_ = scanner.CheckReadOnly(sql, ReadOnlyOptions{})
+			_ = scanner.Analyze(sql)
+		}
+	})
 }

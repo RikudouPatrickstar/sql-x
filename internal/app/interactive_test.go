@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"sql-x/internal/config"
+	"sql-x/internal/sqlscan"
 )
 
 func TestInteractivePrompt(t *testing.T) {
@@ -365,5 +366,20 @@ func TestExecuteWithCancelParentCancelWithSignalChannel(t *testing.T) {
 	})
 	if canceled || err != nil {
 		t.Fatalf("后续正常调用不应受旧信号影响：canceled=%v err=%v", canceled, err)
+	}
+}
+
+func TestApplySettingsUpdatesScanner(t *testing.T) {
+	t.Parallel()
+
+	state := &interactiveSession{}
+	state.applySettings(&config.Settings{Driver: config.DriverMySQL})
+	sql := "SELECT 1 # 注释; DELETE FROM users"
+	if err := state.scanner.CheckReadOnly(sql, sqlscan.ReadOnlyOptions{Interactive: true}); err != nil {
+		t.Fatalf("MySQL 会话应把井号后内容视为注释：%v", err)
+	}
+	state.applySettings(&config.Settings{Driver: config.DriverPostgres})
+	if err := state.scanner.CheckReadOnly(sql, sqlscan.ReadOnlyOptions{Interactive: true}); err == nil {
+		t.Fatal("切换到 PostgreSQL 后应按新方言拒绝多语句")
 	}
 }

@@ -205,7 +205,8 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 ## SQL 输入与只读限制
 
 - 输入必须是合法 UTF-8，开头的 UTF-8 BOM 会被忽略。
-- 末尾的空白、分号和注释（`--`、`#` 和可嵌套的 `/* ... */`）会被移除。开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符和 PostgreSQL dollar-quoted 字符串，不会误删其中的内容。
+- 词法扫描按目标数据库方言进行。`#` 行注释仅用于 MySQL 和 MariaDB，`--` 后需空白的要求仅用于 MySQL 和 MariaDB；块注释嵌套用于 PostgreSQL 和 SQL Server；MySQL 和 MariaDB 的 `/*! ... */`、`/*M! ... */` 可执行注释按代码处理；反斜杠转义用于 MySQL 和 MariaDB，PostgreSQL 仅 `E'...'` 使用反斜杠转义；PostgreSQL 支持 dollar-quoted 字符串，Oracle 支持 `q'...'` 引用，SQL Server 和 SQLite 支持方括号标识符。
+- 末尾的空白、分号和注释会被移除。开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符等结构，不会误删其中的内容。
 - 单次执行（文件、`-e`、标准输入或交互模式一次提交）只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会被拒绝。非交互模式下这些校验在建立连接前完成。
 - 默认只允许只读查询：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。写语句在建立连接前被拒绝，并提示添加 `--allow-write`。
 - 不在白名单内的非写语句给出简短建议：
@@ -213,7 +214,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
   - 事务控制语句提示 sql-x 每条语句自动提交；`SET`、`ALTER SESSION`、SQLite `PRAGMA` 赋值等提示可添加 `--allow-write` 执行。
   - `COPY ... TO STDOUT` 提示改用 `SELECT` 导出；无法识别的语句提示检查拼写。
 - `--allow-write` 允许写操作并跳过只读检查。SQL Server 的 DML 走执行路径，只报告受影响行数，不输出 `OUTPUT` 子句返回的行。
-- 只读检查基于词法分析，无法阻止查询调用的函数或存储过程产生副作用。需要强隔离时应使用只读数据库账号。
+- 只读检查基于词法分析，无法阻止查询调用的函数或存储过程产生副作用。它按各数据库默认 SQL 模式扫描，无法感知 MySQL 的 `ANSI_QUOTES`、`NO_BACKSLASH_ESCAPES` 或 PostgreSQL 的 `standard_conforming_strings` 等非默认会话设置。需要强隔离时应使用只读数据库账号。
 
 ## 交互模式
 

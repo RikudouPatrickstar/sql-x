@@ -327,3 +327,24 @@ func TestSessionEOFHandlerWithLongLine(t *testing.T) {
 		t.Fatalf("超长 EOF 行处理不符合预期：%d 条", len(statements))
 	}
 }
+
+func TestSessionUsesCustomIsComplete(t *testing.T) {
+	t.Parallel()
+
+	var statements []string
+	session := NewSession(Config{
+		Stdin:  strings.NewReader("SELECT 1\nSELECT 2;\n"),
+		Stderr: io.Discard,
+		IsComplete: func(raw string) bool {
+			return strings.Contains(raw, "SELECT 1")
+		},
+	})
+	if err := session.Run(context.Background(), func(_ context.Context, rawSQL string) {
+		statements = append(statements, rawSQL)
+	}); err != nil {
+		t.Fatalf("Run() 返回错误：%v", err)
+	}
+	if len(statements) != 2 || statements[0] != "SELECT 1" || statements[1] != "SELECT 2;" {
+		t.Fatalf("应使用注入的完整性判断：%#v", statements)
+	}
+}

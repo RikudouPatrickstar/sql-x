@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sql-x/internal/config"
 )
 
 type cliResult struct {
@@ -343,6 +345,37 @@ func TestCLIDriverIgnoresConflictingAutoConfig(t *testing.T) {
 	}
 }
 
+func TestScannerForDriverCoversAllDrivers(t *testing.T) {
+	t.Parallel()
+
+	for _, driver := range config.AllDrivers() {
+		scanner, err := scannerForDriver(driver)
+		if err != nil || scanner == nil {
+			t.Errorf("驱动 %q 应能创建扫描器：scanner=%v err=%v", driver, scanner, err)
+		}
+	}
+	if _, err := scannerForDriver(config.Driver("unknown")); err == nil {
+		t.Fatal("未知驱动应返回错误")
+	}
+}
+
+func TestReadOnlyCheckUsesDriverDialectBeforeConnecting(t *testing.T) {
+	t.Parallel()
+
+	// PostgreSQL 中 # 不是注释，井号后的第二条语句应被多语句检查拦截。
+	got := runTest(t, []string{
+		"-e", "SELECT 1 # 2; DELETE FROM users",
+		"--driver", "postgres", "--host", "127.0.0.1", "--port", "1",
+		"--user", "u", "--database", "d", "--connect-timeout", "1s",
+	}, "", nil, nil)
+	if got.code != ExitFailure || !strings.Contains(got.stderr, "一次只能执行一条") {
+		t.Fatalf("PostgreSQL 方言应在连接前识别出第二条语句：%+v", got)
+	}
+	if strings.Contains(got.stderr, "连接 postgres://") {
+		t.Fatalf("只读检查应发生在建立连接之前：%q", got.stderr)
+	}
+}
+
 func TestDatabaseErrorOutputHasNoSQLXPrefix(t *testing.T) {
 	t.Parallel()
 
@@ -380,9 +413,12 @@ func TestSQLValidationHappensBeforeConnecting(t *testing.T) {
 		t.Fatalf("只读检查应发生在建立连接之前：%q", writeBlocked.stderr)
 	}
 
-	empty := runTest(t, []string{"-e", "   "}, "", nil, nil)
+	empty := runTest(t, []string{"-e", "   ", "--driver", "sqlite", "--path", missingDB}, "", nil, nil)
 	if empty.code != ExitFailure || !strings.Contains(empty.stderr, "命令行指定的 SQL 无效") {
 		t.Fatalf("空 SQL 应报输入错误：%+v", empty)
+	}
+	if strings.Contains(empty.stderr, "无法访问 SQLite") {
+		t.Fatalf("空 SQL 应在建立连接之前被拒绝：%q", empty.stderr)
 	}
 
 	multiple := runTest(t, []string{"-e", "SELECT 1; SELECT 2", "--driver", "sqlite", "--path", missingDB}, "", nil, nil)

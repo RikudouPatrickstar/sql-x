@@ -8,7 +8,19 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"sql-x/internal/sqlscan"
 )
+
+// mustSQLScanner 创建适配指定方言的扫描器。方言常量来自本包的固定集合，
+// 创建失败说明代码常量有误，直接触发 panic。
+func mustSQLScanner(dialect sqlscan.Dialect) *sqlscan.Scanner {
+	scanner, err := sqlscan.NewScanner(dialect)
+	if err != nil {
+		panic(err)
+	}
+	return scanner
+}
 
 // 受支持的驱动标识，与 config.Driver 的规范名称保持一致。
 const (

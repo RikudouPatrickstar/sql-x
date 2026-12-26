@@ -107,8 +107,10 @@ func (c *sqlServerConnection) Execute(ctx context.Context, sqlText string) (*Res
 	return executeCursor(ctx, c.Query, sqlText)
 }
 
+var sqlServerSQLScanner = mustSQLScanner(sqlscan.DialectSQLServer)
+
 func (c *sqlServerConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
-	info := sqlscan.Analyze(sqlText)
+	info := sqlServerSQLScanner.Analyze(sqlText)
 	if sqlServerIsDML(info) {
 		// 常见 DML 走 Exec 以获取受影响行数；该路径不保留 OUTPUT 子句等返回的行集。
 		execResult, err := c.db.ExecContext(ctx, sqlText)

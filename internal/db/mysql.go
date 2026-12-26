@@ -12,10 +12,16 @@ import (
 	"sql-x/internal/sqlscan"
 )
 
+var (
+	mysqlSQLScanner   = mustSQLScanner(sqlscan.DialectMySQL)
+	mariadbSQLScanner = mustSQLScanner(sqlscan.DialectMariaDB)
+)
+
 // mysqlConnection 通过 go-sql-driver/mysql 访问 MySQL 与 MariaDB。
 type mysqlConnection struct {
-	db     *sql.DB
-	driver string
+	db      *sql.DB
+	driver  string
+	scanner *sqlscan.Scanner
 }
 
 func openMySQL(ctx context.Context, cfg Config) (Connection, error) {
@@ -35,7 +41,11 @@ func openMySQL(ctx context.Context, cfg Config) (Connection, error) {
 		_ = database.Close()
 		return nil, err
 	}
-	return &mysqlConnection{db: database, driver: cfg.Driver}, nil
+	scanner := mysqlSQLScanner
+	if cfg.Driver == DriverMariaDB {
+		scanner = mariadbSQLScanner
+	}
+	return &mysqlConnection{db: database, driver: cfg.Driver, scanner: scanner}, nil
 }
 
 // mysqlConnectorConfig 根据 sql-x 的连接设置构造驱动配置，不使用包含密码的
@@ -86,7 +96,7 @@ func (c *mysqlConnection) Execute(ctx context.Context, sqlText string) (*Result,
 }
 
 func (c *mysqlConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
-	info := sqlscan.Analyze(sqlText)
+	info := c.scanner.Analyze(sqlText)
 	if mysqlReturnsRows(info) {
 		rows, err := c.db.QueryContext(ctx, sqlText)
 		if err != nil {

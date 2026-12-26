@@ -43,6 +43,8 @@ type Config struct {
 	Prompt string
 	// MetaHandler 处理反斜杠开头的元命令行；为 nil 时反斜杠行只报告未知元命令。
 	MetaHandler MetaHandler
+	// IsComplete 判断输入缓冲是否构成完整 SQL。为 nil 时使用通用 SQL 扫描器。
+	IsComplete func(string) bool
 }
 
 // Session 维护交互式输入循环和当前正在拼接的多行 SQL 缓冲。
@@ -53,6 +55,7 @@ type Session struct {
 	historyFile string
 	prompt      string
 	metaHandler MetaHandler
+	isComplete  func(string) bool
 
 	// readerFactory 默认根据配置创建终端 readline 或普通 bufio 读取器；
 	// 测试可以替换它来模拟中断、EOF 等输入事件。
@@ -65,6 +68,11 @@ func NewSession(cfg Config) *Session {
 	if prompt == "" {
 		prompt = PrimaryPrompt
 	}
+	isComplete := cfg.IsComplete
+	if isComplete == nil {
+		scanner, _ := sqlscan.NewScanner(sqlscan.DialectGeneric)
+		isComplete = scanner.IsComplete
+	}
 	session := &Session{
 		stdin:       cfg.Stdin,
 		stderr:      cfg.Stderr,
@@ -72,6 +80,7 @@ func NewSession(cfg Config) *Session {
 		historyFile: cfg.HistoryFile,
 		prompt:      prompt,
 		metaHandler: cfg.MetaHandler,
+		isComplete:  isComplete,
 	}
 	session.readerFactory = session.defaultReader
 	return session
@@ -151,7 +160,7 @@ func (s *Session) Run(ctx context.Context, handler StatementHandler) error {
 		}
 		buffer.WriteString(line)
 
-		if sqlscan.IsComplete(buffer.String()) {
+		if s.isComplete(buffer.String()) {
 			statement := buffer.String()
 			buffer.Reset()
 			handler(ctx, statement)

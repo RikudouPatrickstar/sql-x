@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"sql-x/internal/sqlscan"
 )
 
 func openMemorySQLite(t *testing.T) Connection {
@@ -255,7 +253,7 @@ func TestSQLiteReturnsRowsClassification(t *testing.T) {
 		{"DROP TABLE t", false},
 	}
 	for _, tt := range cases {
-		info := sqlscan.Analyze(tt.sql)
+		info := sqliteSQLScanner.Analyze(tt.sql)
 		if got := sqliteReturnsRows(info); got != tt.want {
 			t.Errorf("sqliteReturnsRows(%q) = %v，期望 %v", tt.sql, got, tt.want)
 		}

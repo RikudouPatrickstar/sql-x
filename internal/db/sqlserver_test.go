@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/microsoft/go-mssqldb/msdsn"
-
-	"sql-x/internal/sqlscan"
 )
 
 func sqlServerTestConfig() Config {
@@ -126,7 +124,7 @@ func TestSQLServerStatementClassification(t *testing.T) {
 		{"SET NOCOUNT ON", false},
 	}
 	for _, tt := range cases {
-		if got := sqlServerIsDML(sqlscan.Analyze(tt.sql)); got != tt.want {
+		if got := sqlServerIsDML(sqlServerSQLScanner.Analyze(tt.sql)); got != tt.want {
 			t.Errorf("sqlServerIsDML(%q) = %v，期望 %v", tt.sql, got, tt.want)
 		}
 	}

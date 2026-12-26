@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"sql-x/internal/sqlscan"
 )
 
 func oracleTestConfig() Config {
@@ -162,7 +160,7 @@ func TestOracleStatementClassification(t *testing.T) {
 		"TABLE(CAST(MULTISET(SELECT 1 FROM DUAL) AS SYS.ODCINUMBERLIST))",
 		"VALUES (1)",
 	} {
-		if !oracleReturnsRows(sqlscan.Analyze(sql)) {
+		if !oracleReturnsRows(oracleSQLScanner.Analyze(sql)) {
 			t.Errorf("%q 应走查询路径", sql)
 		}
 	}
@@ -177,7 +175,7 @@ func TestOracleStatementClassification(t *testing.T) {
 		"CALL p()",
 		"BEGIN NULL; END;",
 	} {
-		if oracleReturnsRows(sqlscan.Analyze(sql)) {
+		if oracleReturnsRows(oracleSQLScanner.Analyze(sql)) {
 			t.Errorf("%q 不应走查询路径", sql)
 		}
 	}
@@ -192,7 +190,7 @@ func TestOracleStatementClassification(t *testing.T) {
 		"SELECT 1 FROM DUAL":                           false,
 		"CALL p()":                                     false,
 	} {
-		if got := oracleReportsAffected(sqlscan.Analyze(sql)); got != want {
+		if got := oracleReportsAffected(oracleSQLScanner.Analyze(sql)); got != want {
 			t.Errorf("oracleReportsAffected(%q) = %v，期望 %v", sql, got, want)
 		}
 	}

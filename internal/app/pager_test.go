@@ -138,7 +138,11 @@ func TestExecutePagedStatementNonRowSetWithoutPager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析参数失败：%v", err)
 	}
-	conn, settings, err := openConnection(ctx, opts, nil, nil)
+	settings, err := resolveSettings(opts, nil, nil)
+	if err != nil {
+		t.Fatalf("解析设置失败：%v", err)
+	}
+	conn, err := openSettings(ctx, settings)
 	if err != nil {
 		t.Fatalf("打开 SQLite 失败：%v", err)
 	}

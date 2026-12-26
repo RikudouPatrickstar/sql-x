@@ -1,8 +1,9 @@
-// Package sqlscan 负责读取 SQL 输入、清理语句末尾内容，并基于词法分析执行
-// 默认的只读检查。
+// Package sqlscan 负责读取 SQL 输入、清理语句末尾内容，并基于方言相关的
+// 词法分析执行默认的只读检查。
 //
 // 只读检查用于阻止常见的 DML、DDL 等写语句，但不能阻止查询调用的函数或
-// 存储过程产生副作用。需要强隔离时应使用只读数据库账号。
+// 存储过程产生副作用，也无法识别服务器非默认 SQL 模式带来的差异。需要强
+// 隔离时应使用只读数据库账号。
 package sqlscan
 
 import (
@@ -16,6 +17,92 @@ import (
 // allowWriteHint 用于需要显式放开写权限的拒绝错误。
 const allowWriteHint = "如需执行请添加 --allow-write"
 
+// Dialect 表示 SQL 扫描使用的数据库方言。
+type Dialect string
+
+const (
+	// DialectGeneric 是标准 SQL 方言，主要用于不依赖具体驱动的测试和回退。
+	DialectGeneric   Dialect = "generic"
+	DialectPostgres  Dialect = "postgres"
+	DialectMySQL     Dialect = "mysql"
+	DialectMariaDB   Dialect = "mariadb"
+	DialectSQLite    Dialect = "sqlite"
+	DialectSQLServer Dialect = "sqlserver"
+	DialectOracle    Dialect = "oracle"
+)
+
+// dialectRules 保存不同数据库方言的词法差异。
+type dialectRules struct {
+	hashLineComment         bool
+	dashCommentNeedsSpace   bool
+	nestedBlockComments     bool
+	mysqlExecutableComments bool
+	backslashEscapes        bool
+	backtickQuote           bool
+	bracketQuote            bool
+	dollarQuote             bool
+	escapeStringPrefix      bool
+	oracleQQuote            bool
+	wordStartExtra          string
+	wordContinueExtra       string
+}
+
+var dialectRuleMap = map[Dialect]dialectRules{
+	DialectGeneric: {},
+	DialectPostgres: {
+		nestedBlockComments: true,
+		dollarQuote:         true,
+		escapeStringPrefix:  true,
+		wordContinueExtra:   "$",
+	},
+	DialectMySQL: {
+		hashLineComment:         true,
+		dashCommentNeedsSpace:   true,
+		mysqlExecutableComments: true,
+		backslashEscapes:        true,
+		backtickQuote:           true,
+		wordContinueExtra:       "$",
+	},
+	DialectMariaDB: {
+		hashLineComment:         true,
+		dashCommentNeedsSpace:   true,
+		mysqlExecutableComments: true,
+		backslashEscapes:        true,
+		backtickQuote:           true,
+		wordContinueExtra:       "$",
+	},
+	DialectSQLite: {
+		backtickQuote:     true,
+		bracketQuote:      true,
+		wordContinueExtra: "$",
+	},
+	DialectSQLServer: {
+		nestedBlockComments: true,
+		bracketQuote:        true,
+		wordStartExtra:      "#@",
+		wordContinueExtra:   "#@$",
+	},
+	DialectOracle: {
+		oracleQQuote:      true,
+		wordContinueExtra: "$#",
+	},
+}
+
+// Scanner 是绑定到特定数据库方言的 SQL 扫描器。所有 SQL 规范化、完整性
+// 判断、关键字分析与只读检查都应通过对应驱动的 Scanner 完成。
+type Scanner struct {
+	rules dialectRules
+}
+
+// NewScanner 创建指定方言的扫描器。
+func NewScanner(dialect Dialect) (*Scanner, error) {
+	rules, ok := dialectRuleMap[dialect]
+	if !ok {
+		return nil, fmt.Errorf("不支持的 SQL 方言 %q", dialect)
+	}
+	return &Scanner{rules: rules}, nil
+}
+
 // ReadOnlyOptions 提供生成只读检查提示所需的运行上下文。
 type ReadOnlyOptions struct {
 	// Interactive 表示语句来自交互会话，提示优先给出对应的元命令。
@@ -24,7 +111,7 @@ type ReadOnlyOptions struct {
 
 // Read 根据路径读取 SQL。path 为 "-" 时从 stdin 读取，否则读取对应文件。
 // 返回值已经过去除 BOM、首尾空白、末尾分号与注释等规范化处理。
-func Read(path string, stdin io.Reader) (string, error) {
+func (s *Scanner) Read(path string, stdin io.Reader) (string, error) {
 	var (
 		data []byte
 		err  error
@@ -47,7 +134,7 @@ func Read(path string, stdin io.Reader) (string, error) {
 		}
 	}
 
-	sql, err := Normalize(string(data))
+	sql, err := s.Normalize(string(data))
 	if err != nil {
 		if path == "-" {
 			return "", fmt.Errorf("标准输入中的 SQL 无效：%w", err)
@@ -58,11 +145,11 @@ func Read(path string, stdin io.Reader) (string, error) {
 }
 
 // NormalizeInline 规范化命令行直接传入的 SQL。
-func NormalizeInline(raw string) (string, error) {
+func (s *Scanner) NormalizeInline(raw string) (string, error) {
 	if !utf8.ValidString(raw) {
 		return "", fmt.Errorf("命令行指定的 SQL 不是有效的 UTF-8")
 	}
-	sql, err := Normalize(raw)
+	sql, err := s.Normalize(raw)
 	if err != nil {
 		return "", fmt.Errorf("命令行指定的 SQL 无效：%w", err)
 	}
@@ -72,14 +159,14 @@ func NormalizeInline(raw string) (string, error) {
 // Normalize 规范化 SQL 文本：
 //
 //   - 去除开头的 UTF-8 BOM；
-//   - 使用能够识别字符串字面量、带引号标识符、dollar-quoted 字符串、行注释和
-//     嵌套块注释的词法扫描器，去除末尾的空白、分号与注释；
+//   - 按方言识别字符串字面量、带引号标识符、dollar-quoted 字符串、行注释和
+//     块注释，去除末尾的空白、分号与注释；
 //   - 拒绝空输入、仅含注释的输入以及包含多条语句的输入。
 //
 // 语句开头的注释和优化器提示会保留。
-func Normalize(raw string) (string, error) {
+func (s *Scanner) Normalize(raw string) (string, error) {
 	text := strings.TrimPrefix(raw, "\uFEFF")
-	end, ok := trailingCodeEnd(text)
+	end, ok := s.trailingCodeEnd(text)
 	if !ok {
 		return "", fmt.Errorf("SQL 为空或仅包含注释")
 	}
@@ -91,7 +178,7 @@ func Normalize(raw string) (string, error) {
 
 	// 末尾的分号已经被截断；如果词法 token 中仍出现分号，说明它是前导分号，
 	// 或者两条语句之间还有后续语句。
-	for _, tok := range lexTokens(normalized) {
+	for _, tok := range s.lexTokens(normalized) {
 		if tok.kind == tokenSymbol && tok.value == ";" {
 			return "", fmt.Errorf("一次只能执行一条 SQL 语句")
 		}
@@ -100,12 +187,16 @@ func Normalize(raw string) (string, error) {
 }
 
 // IsComplete 判断交互输入缓冲是否已经构成一条以分号结束的完整语句。
-// 扫描过程会识别字符串字面量、带引号标识符、方括号标识符、dollar-quoted
-// 字符串以及行注释和嵌套块注释；如果存在未闭合的引号、方括号、dollar-quote
-// 或块注释，则视为尚未输入完成。末尾的空白和注释不影响判断。
-func IsComplete(raw string) bool {
+// 未闭合的引号、方括号、dollar-quote、Oracle q-quote 或块注释均视为尚未输入完成。
+func (s *Scanner) IsComplete(raw string) bool {
 	text := strings.TrimPrefix(raw, "\uFEFF")
-	bytes := []byte(text)
+	complete, lastCodeWasSemicolon := s.isCompleteState([]byte(text))
+	return complete && lastCodeWasSemicolon
+}
+
+// isCompleteState 扫描字节片段，返回是否全部正常闭合以及最后一个有效字符
+// 是否为分号。可执行注释的内容会递归按同一方言扫描。
+func (s *Scanner) isCompleteState(bytes []byte) (bool, bool) {
 	length := len(bytes)
 	lastCodeWasSemicolon := false
 
@@ -115,43 +206,62 @@ func IsComplete(raw string) bool {
 			i++
 			continue
 		}
-		if b == '-' && i+1 < length && bytes[i+1] == '-' {
-			i = skipLineComment(bytes, i)
-			continue
-		}
-		if b == '#' {
-			i = skipLineComment(bytes, i)
+		if end, ok := s.lineCommentEnd(bytes, i); ok {
+			i = end
 			continue
 		}
 		if b == '/' && i+1 < length && bytes[i+1] == '*' {
-			end, closed := scanBlockComment(bytes, i)
+			if s.rules.mysqlExecutableComments {
+				if bodyStart, end, closed, executable := s.scanExecutableComment(bytes, i); executable {
+					if !closed {
+						return false, false
+					}
+					bodyComplete, bodyLast := s.isCompleteState(bytes[bodyStart : end-2])
+					if !bodyComplete {
+						return false, false
+					}
+					lastCodeWasSemicolon = bodyLast
+					i = end
+					continue
+				}
+			}
+			end, closed := s.scanBlockComment(bytes, i)
 			if !closed {
-				return false
+				return false, false
 			}
 			i = end
 			continue
 		}
-		if b == '\'' || b == '"' || b == '`' {
-			if !quotedClosed(bytes, i, b) {
-				return false
+		if end, closed, handled := s.scanPrefixedLiteral(bytes, i); handled {
+			if !closed {
+				return false, false
 			}
-			i = skipQuoted(bytes, i, b)
+			i = end
 			lastCodeWasSemicolon = false
 			continue
 		}
-		if b == '[' {
+		if b == '\'' || b == '"' || (b == '`' && s.rules.backtickQuote) {
+			end, closed := s.scanQuoted(bytes, i, b)
+			if !closed {
+				return false, false
+			}
+			i = end
+			lastCodeWasSemicolon = false
+			continue
+		}
+		if b == '[' && s.rules.bracketQuote {
 			end, closed := scanBracketed(bytes, i)
 			if !closed {
-				return false
+				return false, false
 			}
 			i = end
 			lastCodeWasSemicolon = false
 			continue
 		}
-		if b == '$' {
+		if b == '$' && s.rules.dollarQuote {
 			if end, recognized, closed := scanDollarQuoted(bytes, i); recognized {
 				if !closed {
-					return false
+					return false, false
 				}
 				i = end
 				lastCodeWasSemicolon = false
@@ -163,18 +273,18 @@ func IsComplete(raw string) bool {
 		i++
 	}
 
-	return lastCodeWasSemicolon
+	return true, lastCodeWasSemicolon
 }
 
 // EnsureReadOnly 按单次执行模式检查语句。
-func EnsureReadOnly(sql string) error {
-	return CheckReadOnly(sql, ReadOnlyOptions{})
+func (s *Scanner) EnsureReadOnly(sql string) error {
+	return s.CheckReadOnly(sql, ReadOnlyOptions{})
 }
 
 // CheckReadOnly 检查语句是否属于允许的只读查询。写语句提示添加
 // --allow-write；不支持的语句按类型和运行模式给出简短建议。
-func CheckReadOnly(sql string, opts ReadOnlyOptions) error {
-	statements := splitStatements(lexTokens(sql))
+func (s *Scanner) CheckReadOnly(sql string, opts ReadOnlyOptions) error {
+	statements := splitStatements(s.lexTokens(sql))
 	switch len(statements) {
 	case 0:
 		return fmt.Errorf("SQL 为空或仅包含注释")
@@ -213,8 +323,8 @@ var withMainKeywords = map[string]struct{}{
 
 // Analyze 对 SQL 做轻量词法分析，返回首个关键字、WITH 语句的主语句关键字以及
 // 是否包含 RETURNING。注释、字符串字面量和带引号标识符中的内容不参与判断。
-func Analyze(sql string) StatementInfo {
-	tokens := lexTokens(sql)
+func (s *Scanner) Analyze(sql string) StatementInfo {
+	tokens := s.lexTokens(sql)
 	filtered := tokens[:0]
 	for _, tok := range tokens {
 		if !isSymbol(tok, ";") {
@@ -312,8 +422,9 @@ func splitStatements(tokens []token) [][]token {
 }
 
 // lexTokens 扫描 SQL 并返回关键字/标识符单词及结构性符号。字符串、带引号
-// 标识符、注释和 dollar-quoted 字符串中的内容不参与关键字匹配。
-func lexTokens(sql string) []token {
+// 标识符、注释和 dollar-quoted 字符串中的内容不参与关键字匹配。可执行注释
+// 的内容按代码处理。
+func (s *Scanner) lexTokens(sql string) []token {
 	bytes := []byte(sql)
 	length := len(bytes)
 	tokens := make([]token, 0, 16)
@@ -325,37 +436,53 @@ func lexTokens(sql string) []token {
 			i++
 			continue
 		}
-		if b == '-' && i+1 < length && bytes[i+1] == '-' {
-			i = skipLineComment(bytes, i)
-			continue
-		}
-		if b == '#' {
-			i = skipLineComment(bytes, i)
+		if end, ok := s.lineCommentEnd(bytes, i); ok {
+			i = end
 			continue
 		}
 		if b == '/' && i+1 < length && bytes[i+1] == '*' {
-			i = skipBlockComment(bytes, i)
+			if s.rules.mysqlExecutableComments {
+				if bodyStart, end, closed, executable := s.scanExecutableComment(bytes, i); executable {
+					bodyEnd := end
+					if closed {
+						bodyEnd = end - 2
+					}
+					if bodyEnd > bodyStart {
+						tokens = append(tokens, s.lexTokens(string(bytes[bodyStart:bodyEnd]))...)
+					}
+					i = end
+					continue
+				}
+			}
+			end, _ := s.scanBlockComment(bytes, i)
+			i = end
 			continue
 		}
-		if b == '\'' || b == '"' || b == '`' {
-			i = skipQuoted(bytes, i, b)
+		if end, _, handled := s.scanPrefixedLiteral(bytes, i); handled {
+			i = end
 			continue
 		}
-		if b == '[' {
-			i = skipBracketed(bytes, i)
+		if b == '\'' || b == '"' || (b == '`' && s.rules.backtickQuote) {
+			end, _ := s.scanQuoted(bytes, i, b)
+			i = end
 			continue
 		}
-		if b == '$' {
+		if b == '[' && s.rules.bracketQuote {
+			end, _ := scanBracketed(bytes, i)
+			i = end
+			continue
+		}
+		if b == '$' && s.rules.dollarQuote {
 			if end, ok, _ := scanDollarQuoted(bytes, i); ok {
 				i = end
 				continue
 			}
 		}
 
-		if isASCIIAlpha(b) || b == '_' {
+		if s.isWordStart(b) {
 			start := i
 			i++
-			for i < length && (isASCIIAlphaNumeric(bytes[i]) || bytes[i] == '_' || bytes[i] == '$' || bytes[i] == '#') {
+			for i < length && s.isWordContinue(bytes[i]) {
 				i++
 			}
 			tokens = append(tokens, token{kind: tokenWord, value: strings.ToUpper(string(bytes[start:i]))})
@@ -377,6 +504,14 @@ func lexTokens(sql string) []token {
 	}
 
 	return tokens
+}
+
+func (s *Scanner) isWordStart(b byte) bool {
+	return isASCIIAlpha(b) || b == '_' || strings.IndexByte(s.rules.wordStartExtra, b) >= 0
+}
+
+func (s *Scanner) isWordContinue(b byte) bool {
+	return isASCIIAlphaNumeric(b) || b == '_' || strings.IndexByte(s.rules.wordContinueExtra, b) >= 0
 }
 
 // writeKeywords 是查询类语句中不允许出现的关键字。它们可能来自数据修改 CTE、
@@ -753,7 +888,7 @@ func checkPragma(statement []token) error {
 }
 
 // trailingCodeEnd 返回最后一个非空白、非注释、非分号内容结束后的字节偏移量。
-func trailingCodeEnd(sql string) (int, bool) {
+func (s *Scanner) trailingCodeEnd(sql string) (int, bool) {
 	bytes := []byte(sql)
 	length := len(bytes)
 	last := -1
@@ -764,29 +899,44 @@ func trailingCodeEnd(sql string) (int, bool) {
 			i++
 			continue
 		}
-		if b == '-' && i+1 < length && bytes[i+1] == '-' {
-			i = skipLineComment(bytes, i)
-			continue
-		}
-		if b == '#' {
-			i = skipLineComment(bytes, i)
+		if end, ok := s.lineCommentEnd(bytes, i); ok {
+			i = end
 			continue
 		}
 		if b == '/' && i+1 < length && bytes[i+1] == '*' {
-			i = skipBlockComment(bytes, i)
+			if s.rules.mysqlExecutableComments {
+				if _, end, closed, executable := s.scanExecutableComment(bytes, i); executable {
+					i = end
+					if !closed {
+						last = length
+					} else {
+						last = end
+					}
+					continue
+				}
+			}
+			end, _ := s.scanBlockComment(bytes, i)
+			i = end
 			continue
 		}
-		if b == '\'' || b == '"' || b == '`' {
-			i = skipQuoted(bytes, i, b)
+		if end, _, handled := s.scanPrefixedLiteral(bytes, i); handled {
+			i = end
 			last = i
 			continue
 		}
-		if b == '[' {
-			i = skipBracketed(bytes, i)
+		if b == '\'' || b == '"' || (b == '`' && s.rules.backtickQuote) {
+			end, _ := s.scanQuoted(bytes, i, b)
+			i = end
 			last = i
 			continue
 		}
-		if b == '$' {
+		if b == '[' && s.rules.bracketQuote {
+			end, _ := scanBracketed(bytes, i)
+			i = end
+			last = i
+			continue
+		}
+		if b == '$' && s.rules.dollarQuote {
 			if end, ok, _ := scanDollarQuoted(bytes, i); ok {
 				i = end
 				last = i
@@ -805,6 +955,24 @@ func trailingCodeEnd(sql string) (int, bool) {
 	return last, true
 }
 
+// lineCommentEnd 判断 start 处是否开始一条行注释，返回注释结束位置。
+func (s *Scanner) lineCommentEnd(bytes []byte, start int) (int, bool) {
+	b := bytes[start]
+	if b == '#' && s.rules.hashLineComment {
+		return skipLineComment(bytes, start), true
+	}
+	if b == '-' && start+1 < len(bytes) && bytes[start+1] == '-' {
+		if s.rules.dashCommentNeedsSpace && start+2 < len(bytes) {
+			next := bytes[start+2]
+			if next > ' ' && next != 0x7f {
+				return 0, false
+			}
+		}
+		return skipLineComment(bytes, start), true
+	}
+	return 0, false
+}
+
 func skipLineComment(bytes []byte, start int) int {
 	i := start
 	for i < len(bytes) && bytes[i] != '\n' && bytes[i] != '\r' {
@@ -813,14 +981,13 @@ func skipLineComment(bytes []byte, start int) int {
 	return i
 }
 
-// scanBlockComment 跳过嵌套块注释。第二个返回值表示注释是否正常闭合。
-func scanBlockComment(bytes []byte, start int) (int, bool) {
-	// start 指向 "/*" 中的 '/'。
+// scanBlockComment 按方言跳过块注释，第二个返回值表示注释是否正常闭合。
+func (s *Scanner) scanBlockComment(bytes []byte, start int) (int, bool) {
 	i := start + 2
 	depth := 1
 	for i < len(bytes) {
 		switch {
-		case bytes[i] == '/' && i+1 < len(bytes) && bytes[i+1] == '*':
+		case s.rules.nestedBlockComments && bytes[i] == '/' && i+1 < len(bytes) && bytes[i+1] == '*':
 			depth++
 			i += 2
 		case bytes[i] == '*' && i+1 < len(bytes) && bytes[i+1] == '/':
@@ -833,43 +1000,106 @@ func scanBlockComment(bytes []byte, start int) (int, bool) {
 			i++
 		}
 	}
-	return i, false
+	return len(bytes), false
 }
 
-func skipBlockComment(bytes []byte, start int) int {
-	end, _ := scanBlockComment(bytes, start)
-	return end
-}
-
-// skipQuoted 跳过从 start（指向起始引号）开始的字符串字面量或带引号标识符。
-// 同时兼容双写引号和反斜杠转义；如果按反斜杠转义扫描到输入末尾仍无法闭合，
-// 则退回为不把反斜杠当转义的方式重新扫描，以兼容把反斜杠视为普通字符的
-// PostgreSQL 标准字符串。
-func skipQuoted(bytes []byte, start int, quote byte) int {
-	if end, ok := scanQuoted(bytes, start, quote, true); ok {
-		return end
+// scanExecutableComment 识别 MySQL 或 MariaDB 的可执行注释。返回正文起点、
+// 注释整体结束位置（未闭合时为输入末尾）、是否闭合以及是否为可执行注释。
+func (s *Scanner) scanExecutableComment(bytes []byte, start int) (int, int, bool, bool) {
+	if start+2 >= len(bytes) || bytes[start] != '/' || bytes[start+1] != '*' {
+		return 0, 0, false, false
 	}
-	if end, ok := scanQuoted(bytes, start, quote, false); ok {
-		return end
+	prefixLen := 0
+	switch {
+	case bytes[start+2] == '!':
+		prefixLen = 3
+	case start+3 < len(bytes) && bytes[start+2] == 'M' && bytes[start+3] == '!':
+		prefixLen = 4
+	default:
+		return 0, 0, false, false
 	}
-	return len(bytes)
+	bodyStart := start + prefixLen
+	for bodyStart < len(bytes) && bytes[bodyStart] >= '0' && bytes[bodyStart] <= '9' {
+		bodyStart++
+	}
+	for i := bodyStart; i+1 < len(bytes); i++ {
+		if bytes[i] == '*' && bytes[i+1] == '/' {
+			return bodyStart, i + 2, true, true
+		}
+	}
+	return bodyStart, len(bytes), false, true
 }
 
-// quotedClosed 判断从 start 开始的引号内容是否能够闭合，兼容双写引号和
-// 反斜杠转义两种写法。
-func quotedClosed(bytes []byte, start int, quote byte) bool {
-	if _, ok := scanQuoted(bytes, start, quote, true); ok {
+// scanPrefixedLiteral 识别带前缀的字面量，当前支持 PostgreSQL 的 E'...'
+// 和 Oracle 的 q'...' 系列引用。
+func (s *Scanner) scanPrefixedLiteral(bytes []byte, start int) (int, bool, bool) {
+	if !hasLiteralBoundary(bytes, start) {
+		return 0, false, false
+	}
+	if s.rules.escapeStringPrefix && start+1 < len(bytes) &&
+		(bytes[start] == 'E' || bytes[start] == 'e') && bytes[start+1] == '\'' {
+		end, closed := scanQuoted(bytes, start+1, '\'', true)
+		return end, closed, true
+	}
+	if s.rules.oracleQQuote {
+		prefixLen := 0
+		switch {
+		case (bytes[start] == 'q' || bytes[start] == 'Q') && start+1 < len(bytes) && bytes[start+1] == '\'':
+			prefixLen = 1
+		case start+2 < len(bytes) && (bytes[start] == 'n' || bytes[start] == 'N') &&
+			(bytes[start+1] == 'q' || bytes[start+1] == 'Q') && bytes[start+2] == '\'':
+			prefixLen = 2
+		}
+		if prefixLen > 0 {
+			quotePos := start + prefixLen
+			if quotePos+1 >= len(bytes) {
+				return len(bytes), false, true
+			}
+			open := bytes[quotePos+1]
+			if isASCIIWhitespace(open) {
+				return 0, false, false
+			}
+			closeDelim := open
+			switch open {
+			case '[':
+				closeDelim = ']'
+			case '{':
+				closeDelim = '}'
+			case '(':
+				closeDelim = ')'
+			case '<':
+				closeDelim = '>'
+			}
+			for i := quotePos + 2; i+1 < len(bytes); i++ {
+				if bytes[i] == closeDelim && bytes[i+1] == '\'' {
+					return i + 2, true, true
+				}
+			}
+			return len(bytes), false, true
+		}
+	}
+	return 0, false, false
+}
+
+func hasLiteralBoundary(bytes []byte, start int) bool {
+	if start == 0 {
 		return true
 	}
-	_, ok := scanQuoted(bytes, start, quote, false)
-	return ok
+	prev := bytes[start-1]
+	return !isASCIIAlphaNumeric(prev) && prev != '_' && prev != '$' && prev != '#'
+}
+
+// scanQuoted 按方言扫描从 start（指向起始引号）开始的字符串或带引号标识符。
+func (s *Scanner) scanQuoted(bytes []byte, start int, quote byte) (int, bool) {
+	backslash := s.rules.backslashEscapes && (quote == '\'' || quote == '"')
+	return scanQuoted(bytes, start, quote, backslash)
 }
 
 func scanQuoted(bytes []byte, start int, quote byte, backslashEscapes bool) (int, bool) {
 	i := start + 1
 	for i < len(bytes) {
 		b := bytes[i]
-		if backslashEscapes && b == '\\' && quote != '`' {
+		if backslashEscapes && b == '\\' {
 			i += 2
 			if i > len(bytes) {
 				i = len(bytes)
@@ -888,8 +1118,7 @@ func scanQuoted(bytes []byte, start int, quote byte, backslashEscapes bool) (int
 	return len(bytes), false
 }
 
-// scanBracketed 跳过 SQL Server 风格的 [方括号标识符]。第二个返回值表示
-// 方括号标识符是否正常闭合。
+// scanBracketed 跳过方括号标识符。第二个返回值表示标识符是否正常闭合。
 func scanBracketed(bytes []byte, start int) (int, bool) {
 	i := start + 1
 	for i < len(bytes) {
@@ -903,11 +1132,6 @@ func scanBracketed(bytes []byte, start int) (int, bool) {
 		i++
 	}
 	return len(bytes), false
-}
-
-func skipBracketed(bytes []byte, start int) int {
-	end, _ := scanBracketed(bytes, start)
-	return end
 }
 
 // scanDollarQuoted 识别 PostgreSQL 的 dollar-quoted 字符串（$$...$$ 或

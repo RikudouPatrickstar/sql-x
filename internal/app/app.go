@@ -79,20 +79,31 @@ func run(
 		return runInteractive(ctx, opts, stdin, stdout, stderr, getenv, autoCandidates)
 	}
 
-	// SQL 输入校验和只读检查都在建立数据库连接之前完成。
-	sqlText, err := loadSQL(opts, stdin)
+	// 先解析连接设置以获得数据库方言，再完成 SQL 规范化与只读检查。
+	// 整个校验过程都在建立数据库连接之前完成。
+	settings, err := resolveSettings(opts, getenv, autoCandidates)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+	scanner, err := scannerForDriver(settings.Driver)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+	sqlText, err := loadSQL(opts, stdin, scanner)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
 	}
 	if !opts.AllowWrite {
-		if err := sqlscan.EnsureReadOnly(sqlText); err != nil {
+		if err := scanner.EnsureReadOnly(sqlText); err != nil {
 			fmt.Fprintf(stderr, "错误：%v\n", err)
 			return ExitFailure
 		}
 	}
 
-	conn, _, err := openConnection(ctx, opts, getenv, autoCandidates)
+	conn, err := openSettings(ctx, settings)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
@@ -112,23 +123,35 @@ func run(
 	return ExitSuccess
 }
 
-// openConnection 解析配置并建立数据库连接，供单次执行与交互模式复用。
-// 同时返回解析后的设置，交互模式用它生成包含连接标识的提示符。
-func openConnection(
-	ctx context.Context,
+// resolveSettings 解析命令行选项、配置文件和默认值，不建立数据库连接。
+func resolveSettings(
 	opts *cli.Options,
 	getenv func(string) string,
 	autoCandidates []string,
-) (db.Connection, *config.Settings, error) {
-	settings, err := config.Resolve(opts.Overrides(), getenv, autoCandidates)
-	if err != nil {
-		return nil, nil, err
+) (*config.Settings, error) {
+	return config.Resolve(opts.Overrides(), getenv, autoCandidates)
+}
+
+// scannerForDriver 返回驱动对应的 SQL 方言扫描器。
+func scannerForDriver(driver config.Driver) (*sqlscan.Scanner, error) {
+	var dialect sqlscan.Dialect
+	switch driver {
+	case config.DriverPostgres:
+		dialect = sqlscan.DialectPostgres
+	case config.DriverMySQL:
+		dialect = sqlscan.DialectMySQL
+	case config.DriverMariaDB:
+		dialect = sqlscan.DialectMariaDB
+	case config.DriverSQLite:
+		dialect = sqlscan.DialectSQLite
+	case config.DriverSQLServer:
+		dialect = sqlscan.DialectSQLServer
+	case config.DriverOracle:
+		dialect = sqlscan.DialectOracle
+	default:
+		return nil, fmt.Errorf("不支持的数据库驱动 %q", driver)
 	}
-	conn, err := openSettings(ctx, settings)
-	if err != nil {
-		return nil, nil, err
-	}
-	return conn, settings, nil
+	return sqlscan.NewScanner(dialect)
 }
 
 // openSettings 按已经解析完成的连接设置建立连接。交互模式切换数据库或命名
@@ -157,12 +180,12 @@ func writeResult(result *db.Result, plan output.Plan, stdout, stderr io.Writer) 
 	return nil
 }
 
-// loadSQL 根据输入来源读取并规范化 SQL。
-func loadSQL(opts *cli.Options, stdin io.Reader) (string, error) {
+// loadSQL 根据输入来源读取并按目标方言规范化 SQL。
+func loadSQL(opts *cli.Options, stdin io.Reader, scanner *sqlscan.Scanner) (string, error) {
 	if opts.ExecuteSet {
-		return sqlscan.NormalizeInline(opts.Execute)
+		return scanner.NormalizeInline(opts.Execute)
 	}
-	return sqlscan.Read(opts.SQLFile, stdin)
+	return scanner.Read(opts.SQLFile, stdin)
 }
 
 // writeOutput 把结果写入标准输出或文件；文件已存在时会被覆盖。

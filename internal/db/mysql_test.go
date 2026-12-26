@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"sql-x/internal/sqlscan"
 )
 
 func mysqlTestConfig() Config {
@@ -141,7 +139,7 @@ func TestMySQLStatementClassification(t *testing.T) {
 		{"SET @a = 1", false},
 	}
 	for _, tt := range rows {
-		info := sqlscan.Analyze(tt.sql)
+		info := mysqlSQLScanner.Analyze(tt.sql)
 		if got := mysqlReturnsRows(info); got != tt.want {
 			t.Errorf("mysqlReturnsRows(%q) = %v，期望 %v", tt.sql, got, tt.want)
 		}
@@ -162,7 +160,7 @@ func TestMySQLStatementClassification(t *testing.T) {
 		{"SHOW TABLES", false},
 	}
 	for _, tt := range affected {
-		info := sqlscan.Analyze(tt.sql)
+		info := mysqlSQLScanner.Analyze(tt.sql)
 		if got := mysqlReportsAffected(info); got != tt.want {
 			t.Errorf("mysqlReportsAffected(%q) = %v，期望 %v", tt.sql, got, tt.want)
 		}

@@ -59,6 +59,7 @@ func stdinIsTerminal(stdin io.Reader) bool {
 type interactiveSession struct {
 	conn       db.Connection
 	settings   *config.Settings
+	scanner    *sqlscan.Scanner
 	allowWrite bool
 	stdout     io.Writer
 	stderr     io.Writer
@@ -77,6 +78,9 @@ func interactivePlan() output.Plan {
 // applySettings 在成功切换连接后更新设置和提示符。
 func (s *interactiveSession) applySettings(settings *config.Settings) {
 	s.settings = settings
+	if scanner, err := scannerForDriver(settings.Driver); err == nil {
+		s.scanner = scanner
+	}
 	if s.setPrompt != nil {
 		s.setPrompt(interactivePrompt(settings))
 	}
@@ -105,7 +109,17 @@ func runInteractive(
 	getenv func(string) string,
 	autoCandidates []string,
 ) int {
-	conn, settings, err := openConnection(ctx, opts, getenv, autoCandidates)
+	settings, err := resolveSettings(opts, getenv, autoCandidates)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+	scanner, err := scannerForDriver(settings.Driver)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+	conn, err := openSettings(ctx, settings)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
@@ -117,6 +131,7 @@ func runInteractive(
 	state := &interactiveSession{
 		conn:       conn,
 		settings:   settings,
+		scanner:    scanner,
 		allowWrite: opts.AllowWrite,
 		stdout:     stdout,
 		stderr:     stderr,
@@ -139,6 +154,9 @@ func runInteractive(
 		MetaHandler: func(stmtCtx context.Context, line string) bool {
 			return state.handleMetaLine(stmtCtx, line)
 		},
+		IsComplete: func(raw string) bool {
+			return state.scanner.IsComplete(raw)
+		},
 	})
 	state.setPrompt = session.SetPrompt
 
@@ -155,13 +173,13 @@ func runInteractive(
 // handleStatement 规范化并检查一条交互输入的 SQL，然后带取消能力执行、输出
 // 结果。任何单条语句的错误都只记录到 stderr。
 func (s *interactiveSession) handleStatement(ctx context.Context, rawSQL string) {
-	sqlText, err := sqlscan.Normalize(rawSQL)
+	sqlText, err := s.scanner.Normalize(rawSQL)
 	if err != nil {
 		fmt.Fprintf(s.stderr, "错误：%v\n", err)
 		return
 	}
 	if !s.allowWrite {
-		if err := sqlscan.CheckReadOnly(sqlText, sqlscan.ReadOnlyOptions{Interactive: true}); err != nil {
+		if err := s.scanner.CheckReadOnly(sqlText, sqlscan.ReadOnlyOptions{Interactive: true}); err != nil {
 			fmt.Fprintf(s.stderr, "错误：%v\n", err)
 			return
 		}

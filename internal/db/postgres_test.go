@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"sql-x/internal/sqlscan"
 )
 
 func TestPostgresConnConfig(t *testing.T) {
@@ -119,7 +117,7 @@ func TestPostgresStatementClassification(t *testing.T) {
 		"DELETE FROM t RETURNING id",
 		"WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c RETURNING *",
 	} {
-		info := sqlscan.Analyze(sql)
+		info := postgresSQLScanner.Analyze(sql)
 		if !postgresReturnsRows(info) {
 			t.Errorf("%q 应走查询路径", sql)
 		}
@@ -133,7 +131,7 @@ func TestPostgresStatementClassification(t *testing.T) {
 		"DROP TABLE t",
 		"SET client_encoding = 'UTF8'",
 	} {
-		info := sqlscan.Analyze(sql)
+		info := postgresSQLScanner.Analyze(sql)
 		if postgresReturnsRows(info) {
 			t.Errorf("%q 不应走查询路径", sql)
 		}
@@ -150,7 +148,7 @@ func TestPostgresStatementClassification(t *testing.T) {
 		"DROP TABLE t":                          false,
 		"SET client_encoding = 'UTF8'":          false,
 	} {
-		if got := postgresReportsAffected(sqlscan.Analyze(sql)); got != want {
+		if got := postgresReportsAffected(postgresSQLScanner.Analyze(sql)); got != want {
 			t.Errorf("postgresReportsAffected(%q) = %v，期望 %v", sql, got, want)
 		}
 	}

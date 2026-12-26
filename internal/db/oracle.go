@@ -148,8 +148,10 @@ func (c *oracleConnection) Execute(ctx context.Context, sqlText string) (*Result
 	return executeCursor(ctx, c.Query, sqlText)
 }
 
+var oracleSQLScanner = mustSQLScanner(sqlscan.DialectOracle)
+
 func (c *oracleConnection) Query(ctx context.Context, sqlText string) (Cursor, error) {
-	info := sqlscan.Analyze(sqlText)
+	info := oracleSQLScanner.Analyze(sqlText)
 	if oracleReturnsRows(info) {
 		rows, err := c.db.QueryContext(ctx, sqlText)
 		if err != nil {
