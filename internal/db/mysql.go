@@ -14,7 +14,8 @@ import (
 
 // mysqlConnection 通过 go-sql-driver/mysql 访问 MySQL 与 MariaDB。
 type mysqlConnection struct {
-	db *sql.DB
+	db     *sql.DB
+	driver string
 }
 
 func openMySQL(ctx context.Context, cfg Config) (Connection, error) {
@@ -34,7 +35,7 @@ func openMySQL(ctx context.Context, cfg Config) (Connection, error) {
 		_ = database.Close()
 		return nil, err
 	}
-	return &mysqlConnection{db: database}, nil
+	return &mysqlConnection{db: database, driver: cfg.Driver}, nil
 }
 
 // mysqlConnectorConfig 根据 sql-x 的连接设置构造驱动配置，不使用包含密码的

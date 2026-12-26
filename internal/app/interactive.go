@@ -17,15 +17,19 @@ import (
 	"sql-x/internal/sqlscan"
 )
 
-// interactivePrompt 生成包含连接标识的主提示符。优先显示配置文件中的命名
-// 连接；未使用命名连接时显示数据库名（网络数据库）或路径（SQLite）。提示符
-// 中不包含用户名、密码等凭据。
+// interactivePrompt 生成包含连接标识的主提示符。使用命名连接时同时显示
+// 连接名和实际生效的数据库或文件，便于 \use 后立即看到切换结果。提示符中
+// 不包含用户名、密码等凭据。
 func interactivePrompt(settings *config.Settings) string {
 	if settings == nil {
 		return repl.PrimaryPrompt
 	}
 	var label string
 	switch {
+	case settings.ConnectionName != "" && settings.Driver.IsSQLite():
+		label = fmt.Sprintf("%s:%s", settings.ConnectionName, settings.Path)
+	case settings.ConnectionName != "" && settings.Database != "":
+		label = fmt.Sprintf("%s:%s", settings.ConnectionName, settings.Database)
 	case settings.ConnectionName != "":
 		label = settings.ConnectionName
 	case settings.Driver.IsSQLite():
@@ -49,8 +53,41 @@ func stdinIsTerminal(stdin io.Reader) bool {
 	return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
 }
 
-// runInteractive 建立一次数据库连接，并在整个交互会话中复用它。单条 SQL
-// 的错误只输出到 stderr，不退出会话也不改变最终退出码。
+// interactiveSession 保存交互会话期间可变的状态。SQL 执行、元命令切换连接和
+// 切换输出格式都通过同一个实例更新，避免闭包捕获启动时的固定连接。
+type interactiveSession struct {
+	conn       db.Connection
+	settings   *config.Settings
+	plan       output.Plan
+	allowWrite bool
+	stdout     io.Writer
+	stderr     io.Writer
+	setPrompt  func(string)
+}
+
+// applySettings 在成功切换连接后更新设置和提示符。
+func (s *interactiveSession) applySettings(settings *config.Settings) {
+	s.settings = settings
+	if s.setPrompt != nil {
+		s.setPrompt(interactivePrompt(settings))
+	}
+}
+
+// replaceConnection 用已经建立好的新连接替换当前连接，并关闭旧连接。关闭旧
+// 连接失败只打印警告，不回滚已经成功的新连接。
+func (s *interactiveSession) replaceConnection(newConn db.Connection, settings *config.Settings) {
+	old := s.conn
+	s.conn = newConn
+	s.applySettings(settings)
+	if old != nil {
+		if err := old.Close(); err != nil {
+			fmt.Fprintf(s.stderr, "警告：关闭旧连接失败：%v\n", err)
+		}
+	}
+}
+
+// runInteractive 建立初始连接并运行交互会话。单条 SQL 或元命令的错误只输出
+// 到 stderr，不退出会话也不改变最终退出码。
 func runInteractive(
 	ctx context.Context,
 	opts *cli.Options,
@@ -65,7 +102,19 @@ func runInteractive(
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
 	}
-	defer func() { _ = conn.Close() }()
+	state := &interactiveSession{
+		conn:       conn,
+		settings:   settings,
+		plan:       plan,
+		allowWrite: opts.AllowWrite,
+		stdout:     stdout,
+		stderr:     stderr,
+	}
+	defer func() {
+		if state.conn != nil {
+			_ = state.conn.Close()
+		}
+	}()
 
 	session := repl.NewSession(repl.Config{
 		Stdin:       stdin,
@@ -73,9 +122,14 @@ func runInteractive(
 		UseReadline: stdinIsTerminal(stdin),
 		HistoryFile: repl.DefaultHistoryFile(),
 		Prompt:      interactivePrompt(settings),
+		MetaHandler: func(stmtCtx context.Context, line string) bool {
+			return state.handleMetaLine(stmtCtx, line)
+		},
 	})
+	state.setPrompt = session.SetPrompt
+
 	err = session.Run(ctx, func(stmtCtx context.Context, rawSQL string) {
-		handleInteractiveStatement(stmtCtx, conn, rawSQL, plan, stdout, stderr, opts.AllowWrite)
+		handleInteractiveStatement(stmtCtx, state.conn, rawSQL, state.plan, stdout, stderr, state.allowWrite)
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)

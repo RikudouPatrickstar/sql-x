@@ -31,7 +31,7 @@ func TestInteractivePrompt(t *testing.T) {
 				Database:       "appdb",
 				ConnectionName: "local-postgres",
 			},
-			want: "sql-x[local-postgres]> ",
+			want: "sql-x[local-postgres:appdb]> ",
 		},
 		{
 			name: "网络数据库直连显示驱动和库名",
@@ -88,7 +88,7 @@ func TestInteractiveSQLiteReusesConnection(t *testing.T) {
 	input := "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);\n" +
 		"INSERT INTO users (id, name) VALUES (1, 'Alice');\n" +
 		"SELECT id, name FROM users;\n" +
-		`\q` + "\n" +
+		`\quit` + "\n" +
 		"SELECT 999 AS after_quit;\n"
 
 	got := runTest(t, []string{
@@ -101,7 +101,7 @@ func TestInteractiveSQLiteReusesConnection(t *testing.T) {
 		t.Fatalf("交互模式下应能查询到同一内存数据库中的插入结果：%q", got.stdout)
 	}
 	if strings.Contains(got.stdout, "999") {
-		t.Fatalf(`\q 之后不应继续执行语句：%q`, got.stdout)
+		t.Fatalf(`\quit 之后不应继续执行语句：%q`, got.stdout)
 	}
 	if got.stderr != "执行成功\n执行成功，影响 1 行\n返回 1 行\n" {
 		t.Fatalf("交互模式状态摘要不符合预期：%q", got.stderr)
@@ -169,15 +169,17 @@ func TestInteractiveSubmitsPendingStatementAtEOF(t *testing.T) {
 func TestInteractiveHelpAndUnknownCommand(t *testing.T) {
 	t.Parallel()
 
-	input := "\\h\n\\unknown\nSELECT 1 AS n;\n"
+	input := "\\help\n\\h\n\\unknown\nSELECT 1 AS n;\n"
 	got := runTest(t, []string{
 		"-i", "--driver", "sqlite", "--path", ":memory:",
 	}, input, nil, nil)
 	if got.code != ExitSuccess || !strings.Contains(got.stdout, "| 1 |") {
 		t.Fatalf("帮助和未知命令后应继续执行：%+v", got)
 	}
-	if !strings.Contains(got.stderr, "交互模式命令") || !strings.Contains(got.stderr, "未知命令") || !strings.Contains(got.stderr, "返回 1 行") {
-		t.Fatalf("帮助或未知命令输出不符合预期：%q", got.stderr)
+	for _, want := range []string{"交互模式元命令", "未知元命令 \\h", `\quit`, "未知元命令 \\unknown", "返回 1 行"} {
+		if !strings.Contains(got.stderr, want) {
+			t.Errorf("帮助或未知命令输出缺少 %q：%q", want, got.stderr)
+		}
 	}
 }
 

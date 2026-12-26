@@ -235,7 +235,7 @@ func TestHelpAndVersion(t *testing.T) {
 			t.Errorf("帮助文本缺少 %s", flagName)
 		}
 	}
-	for _, want := range []string{"交互模式", `\q`, "~/.sql-x_history", "不支持 --output"} {
+	for _, want := range []string{"交互模式", `\quit`, `\tables`, "~/.sql-x_history", "不支持 --output"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("帮助文本缺少交互模式说明 %q", want)
 		}

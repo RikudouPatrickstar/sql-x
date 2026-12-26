@@ -1,0 +1,141 @@
+// Package meta 定义 sql-x 交互模式的统一元命令语法、命令说明和参数解析。
+//
+// 元命令只使用反斜杠前缀和完整命令名，不提供缩写、别名或点命令。该包不直接
+// 执行命令，也不依赖数据库驱动，方便单独测试解析与帮助文本。
+package meta
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Command 描述一个元命令的规范名称、用法和帮助信息。
+type Command struct {
+	Name    string
+	Usage   string
+	Summary string
+	Details string
+}
+
+// commands 的顺序同时决定 \help 中命令的展示顺序，保持稳定便于阅读和测试。
+var commands = []Command{
+	{
+		Name:    "help",
+		Usage:   `\help [命令]`,
+		Summary: "显示全部帮助或某个命令的用法",
+		Details: "不带参数时列出全部元命令；带命令名时显示该命令的详细说明，例如 \\help tables。",
+	},
+	{
+		Name:    "quit",
+		Usage:   `\quit`,
+		Summary: "退出交互模式",
+		Details: "直接结束当前交互会话，不执行后续输入。",
+	},
+	{
+		Name:    "conninfo",
+		Usage:   `\conninfo`,
+		Summary: "显示当前连接信息（不含密码）",
+		Details: "显示当前命名连接、驱动和实际生效的数据库或文件目标。",
+	},
+	{
+		Name:    "connections",
+		Usage:   `\connections`,
+		Summary: "列出配置中的命名连接",
+		Details: "列出配置文件中的全部命名连接，标记当前使用的命名连接，并显示不含密码的连接目标。",
+	},
+	{
+		Name:    "connect",
+		Usage:   `\connect <连接名>`,
+		Summary: "切换到配置中的另一个命名连接",
+		Details: "使用配置文件中的完整连接设置重新连接；连接失败时保留原连接。会清除此前通过 \\use 临时指定的数据库或路径。",
+	},
+	{
+		Name:    "use",
+		Usage:   `\use <数据库|路径>`,
+		Summary: "在当前连接上切换数据库或 SQLite 文件",
+		Details: "通过重新连接切换到目标数据库（SQLite 为已存在的文件路径），失败时保留原连接。会清除服务器端会话状态；不改配置文件，也不改变只读设置。Oracle 的目标为服务名。",
+	},
+	{
+		Name:    "databases",
+		Usage:   `\databases [模式]`,
+		Summary: "列出可切换的数据库",
+		Details: "支持 * 和 ? 通配符，默认不区分大小写；被双引号包裹的部分按原样匹配。Oracle 无法从普通会话枚举数据库时会给出提示。",
+	},
+	{
+		Name:    "schemas",
+		Usage:   `\schemas [模式]`,
+		Summary: "列出 schema",
+		Details: "支持 * 和 ? 通配符，默认不区分大小写；被双引号包裹的部分按原样匹配。MySQL 中 schema 与数据库同名，SQLite 中为 main、temp 和已附加的数据库，Oracle 中为可访问的用户。",
+	},
+	{
+		Name:    "tables",
+		Usage:   `\tables [schema.]模式`,
+		Summary: "列出表",
+		Details: "省略 schema 时排除各驱动的系统 schema；显式指定 schema 时只查该 schema。表和 schema 支持 *、? 通配符，标识符含点或需区分大小写时使用双引号。",
+	},
+	{
+		Name:    "views",
+		Usage:   `\views [schema.]模式`,
+		Summary: "列出视图",
+		Details: "匹配规则与 \\tables 相同，只是列出视图。",
+	},
+	{
+		Name:    "indexes",
+		Usage:   `\indexes` + "\n         " + `\indexes [schema.]表`,
+		Summary: "列出索引",
+		Details: "不带参数时列出用户 schema 下的全部索引；指定表时只列出该表的索引。表名必须能唯一确定一张表，标识符含点或需区分大小写时使用双引号。",
+	},
+	{
+		Name:    "describe",
+		Usage:   `\describe [schema.]表`,
+		Summary: "查看表或视图的列结构",
+		Details: "表名必填；省略 schema 时在用户 schema 中查找，若匹配到多个对象会要求显式指定 schema。标识符含点或需区分大小写时使用双引号。Oracle 的 default 因官方驱动无法安全读取 LONG 类型的 data_default 而显示为 NULL。",
+	},
+	{
+		Name:    "format",
+		Usage:   `\format [格式]`,
+		Summary: "查看或切换当前会话的输出格式",
+		Details: "可选值由 --format 决定：table、csv、tsv、json、jsonl、markdown。切换只影响本次交互会话，不会改动启动参数。",
+	},
+}
+
+// Commands 返回全部元命令定义的副本。
+func Commands() []Command {
+	return append([]Command(nil), commands...)
+}
+
+// Lookup 按规范名称查找命令。命令名不区分大小写，但不接受任何缩写或别名。
+func Lookup(name string) (Command, bool) {
+	for _, command := range commands {
+		if command.Name == name {
+			return command, true
+		}
+	}
+	return Command{}, false
+}
+
+// HelpText 返回不带主题的全部元命令帮助。
+func HelpText() string {
+	text := "交互模式元命令：\n"
+	for _, command := range commands {
+		usage := strings.Join(strings.Fields(strings.ReplaceAll(command.Usage, "\n", " | ")), " ")
+		text += fmt.Sprintf("  %s — %s\n", usage, command.Summary)
+	}
+	text += "\n输入以分号结束一条 SQL 语句。元命令只在行首且没有未完成 SQL 时识别。\n" +
+		"只支持以上完整反斜杠命令，不提供缩写或点命令；使用 \\help <命令> 查看详细说明。\n"
+	return text
+}
+
+// TopicHelp 返回单个命令的帮助。topic 可以带或不带前导反斜杠。
+func TopicHelp(topic string) (string, error) {
+	name, err := normalizeTopic(topic)
+	if err != nil {
+		return "", err
+	}
+	command, ok := Lookup(name)
+	if !ok {
+		return "", fmt.Errorf("未知元命令 %s；使用 \\help 查看全部命令", displayName(name))
+	}
+	usage := strings.ReplaceAll(command.Usage, "\n         ", "\n     或 ")
+	return fmt.Sprintf("用法：%s\n说明：%s\n%s\n", usage, command.Summary, command.Details), nil
+}

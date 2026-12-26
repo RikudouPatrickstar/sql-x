@@ -1,5 +1,5 @@
 // Package repl 实现交互式 SQL 输入会话：读取多行输入、识别以分号结束的完整
-// 语句和少量元命令，并把完整语句交给回调执行。
+// 语句和以反斜杠开头的元命令行，并分别交给回调执行。
 package repl
 
 import (
@@ -29,6 +29,10 @@ var errInterrupt = errors.New("输入被中断")
 // 回调负责规范化、只读检查、执行和输出；回调返回后会话继续读取下一条语句。
 type StatementHandler func(ctx context.Context, rawSQL string)
 
+// MetaHandler 处理缓冲区为空时以反斜杠开头的整行元命令。返回 true 表示结束
+// 会话。具体命令语法由 meta 包解析，repl 只负责识别触发时机。
+type MetaHandler func(ctx context.Context, line string) (exit bool)
+
 // Config 是创建交互会话所需的输入输出配置。
 type Config struct {
 	Stdin       io.Reader
@@ -37,6 +41,8 @@ type Config struct {
 	HistoryFile string
 	// Prompt 是缓冲为空时的主提示符；为空时使用 PrimaryPrompt。
 	Prompt string
+	// MetaHandler 处理反斜杠开头的元命令行；为 nil 时反斜杠行只报告未知命令。
+	MetaHandler MetaHandler
 }
 
 // Session 维护交互式输入循环和当前正在拼接的多行 SQL 缓冲。
@@ -46,6 +52,7 @@ type Session struct {
 	useReadline bool
 	historyFile string
 	prompt      string
+	metaHandler MetaHandler
 
 	// readerFactory 默认根据配置创建终端 readline 或普通 bufio 读取器；
 	// 测试可以替换它来模拟中断、EOF 等输入事件。
@@ -64,9 +71,18 @@ func NewSession(cfg Config) *Session {
 		useReadline: cfg.UseReadline,
 		historyFile: cfg.HistoryFile,
 		prompt:      prompt,
+		metaHandler: cfg.MetaHandler,
 	}
 	session.readerFactory = session.defaultReader
 	return session
+}
+
+// SetPrompt 更新缓冲区为空时的主提示符。元命令切换连接或数据库后由处理器
+// 调用，下一次读取输入时生效。
+func (s *Session) SetPrompt(prompt string) {
+	if prompt != "" {
+		s.prompt = prompt
+	}
 }
 
 // DefaultHistoryFile 返回默认的交互历史文件路径 ~/.sql-x_history；无法确定
@@ -77,21 +93,6 @@ func DefaultHistoryFile() string {
 		return ""
 	}
 	return filepath.Join(home, ".sql-x_history")
-}
-
-// HelpText 返回交互模式下 \h、\?、.help 显示的帮助文本。
-func HelpText() string {
-	return `交互模式命令：
-  \q, \quit, .quit, .exit   退出交互模式
-  \h, \?, .help             显示本帮助
-
-输入以分号结束一条 SQL 语句，支持多行输入。分号后仅有空白或注释时也视为
-语句结束；未闭合的字符串、带引号或方括号标识符、dollar-quoted 字符串和块注释
-会自动等待后续行。
-主提示符会显示当前连接名或数据库名，例如 sql-x[local-postgres]>。
-输入阶段按 Ctrl+C 清空当前已输入内容并回到主提示符，空行按 Ctrl+D 退出；
-查询执行期间按 Ctrl+C 取消当前查询并返回提示符。
-`
 }
 
 // Run 启动输入循环，直到用户退出、遇到 EOF 或输入出错。正常退出返回 nil。
@@ -133,11 +134,14 @@ func (s *Session) Run(ctx context.Context, handler StatementHandler) error {
 				buffer.Reset()
 				continue
 			}
-			handled, exit := handleMetaCommand(trimmed, s.stderr)
-			if exit {
-				return nil
-			}
-			if handled {
+			if strings.HasPrefix(trimmed, `\`) {
+				if s.metaHandler != nil {
+					if s.metaHandler(ctx, trimmed) {
+						return nil
+					}
+				} else {
+					fmt.Fprintf(s.stderr, "错误：未知命令 %s\n", trimmed)
+				}
 				continue
 			}
 		}
@@ -153,22 +157,4 @@ func (s *Session) Run(ctx context.Context, handler StatementHandler) error {
 			handler(ctx, statement)
 		}
 	}
-}
-
-// handleMetaCommand 识别缓冲为空时输入的整行元命令。handled 表示该行已被
-// 当作元命令处理，exit 表示需要结束会话。
-func handleMetaCommand(trimmed string, stderr io.Writer) (handled bool, exit bool) {
-	switch strings.ToLower(trimmed) {
-	case `\q`, `\quit`, `.quit`, `.exit`:
-		return true, true
-	case `\h`, `\?`, `.help`:
-		fmt.Fprint(stderr, HelpText())
-		return true, false
-	}
-
-	if strings.HasPrefix(trimmed, `\`) || strings.HasPrefix(trimmed, ".") {
-		fmt.Fprintf(stderr, "错误：未知命令 %s\n", trimmed)
-		return true, false
-	}
-	return false, false
 }

@@ -76,55 +76,82 @@ func TestSessionEOFPendingStatement(t *testing.T) {
 	}
 }
 
-func TestSessionExitCommands(t *testing.T) {
+func TestSessionMetaHandlerCanExit(t *testing.T) {
 	t.Parallel()
 
-	for _, command := range []string{`\q`, `\quit`, `.quit`, `.exit`, `\Q`} {
-		t.Run(command, func(t *testing.T) {
-			t.Parallel()
-			input := "SELECT 1;\n" + command + "\nSELECT 2;\n"
-			statements, stderr := collectStatements(t, input)
-			if stderr != "" {
-				t.Fatalf("退出命令不应写 stderr：%q", stderr)
-			}
-			if len(statements) != 1 || statements[0] != "SELECT 1;" {
-				t.Fatalf("退出命令后不应继续执行：%#v", statements)
-			}
-		})
+	var stderr bytes.Buffer
+	var statements []string
+	var received []string
+	session := NewSession(Config{
+		Stdin:  strings.NewReader("SELECT 1;\n  \\quit  \nSELECT 2;\n"),
+		Stderr: &stderr,
+		MetaHandler: func(_ context.Context, line string) bool {
+			received = append(received, line)
+			return line == `\quit`
+		},
+	})
+	if err := session.Run(context.Background(), func(_ context.Context, rawSQL string) {
+		statements = append(statements, rawSQL)
+	}); err != nil {
+		t.Fatalf("Run() 返回错误：%v", err)
+	}
+	if len(received) != 1 || received[0] != `\quit` {
+		t.Fatalf("MetaHandler 应收到去掉首尾空白的整行命令：%#v", received)
+	}
+	if len(statements) != 1 || statements[0] != "SELECT 1;" {
+		t.Fatalf("元命令返回退出后不应继续执行：%#v", statements)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("正常退出不应写 stderr：%q", stderr.String())
 	}
 }
 
-func TestSessionHelpCommands(t *testing.T) {
+func TestSessionMetaHandlerContinuesWhenNotExiting(t *testing.T) {
 	t.Parallel()
 
-	for _, command := range []string{`\h`, `\?`, `.help`, `\H`} {
-		t.Run(command, func(t *testing.T) {
-			t.Parallel()
-			statements, stderr := collectStatements(t, command+"\nSELECT 1;\n")
-			if len(statements) != 1 || statements[0] != "SELECT 1;" {
-				t.Fatalf("帮助命令不应被执行：%#v", statements)
-			}
-			if !strings.Contains(stderr, "交互模式命令") || !strings.Contains(stderr, `\q`) {
-				t.Fatalf("帮助输出不符合预期：%q", stderr)
-			}
-		})
+	var stderr bytes.Buffer
+	var statements []string
+	var received []string
+	session := NewSession(Config{
+		Stdin:  strings.NewReader("\\tables\n\\describe users\nSELECT 1;\n"),
+		Stderr: &stderr,
+		MetaHandler: func(_ context.Context, line string) bool {
+			received = append(received, line)
+			return false
+		},
+	})
+	if err := session.Run(context.Background(), func(_ context.Context, rawSQL string) {
+		statements = append(statements, rawSQL)
+	}); err != nil {
+		t.Fatalf("Run() 返回错误：%v", err)
+	}
+	if len(received) != 2 || received[0] != `\tables` || received[1] != `\describe users` {
+		t.Fatalf("元命令行应按顺序交给处理器：%#v", received)
+	}
+	if len(statements) != 1 || statements[0] != "SELECT 1;" {
+		t.Fatalf("元命令行不应作为 SQL 提交：%#v", statements)
 	}
 }
 
-func TestSessionUnknownMetaCommand(t *testing.T) {
+func TestSessionMetaLineWithoutHandlerAndDotLineAreNotMetaCommands(t *testing.T) {
 	t.Parallel()
 
-	for _, command := range []string{`\x`, `.unknown`} {
-		t.Run(command, func(t *testing.T) {
-			t.Parallel()
-			statements, stderr := collectStatements(t, command+"\nSELECT 1;\n")
-			if len(statements) != 1 || statements[0] != "SELECT 1;" {
-				t.Fatalf("未知命令后应继续执行后续语句：%#v", statements)
-			}
-			if !strings.Contains(stderr, "未知命令") || !strings.Contains(stderr, command) {
-				t.Fatalf("未知命令提示不符合预期：%q", stderr)
-			}
-		})
+	// 未注入处理器时反斜杠行只报告未知命令，不作为 SQL 执行。
+	statements, stderr := collectStatements(t, "\\tables\nSELECT 1;\n")
+	if len(statements) != 1 || statements[0] != "SELECT 1;" {
+		t.Fatalf("未处理的元命令行不应作为 SQL 提交：%#v", statements)
+	}
+	if !strings.Contains(stderr, "未知命令") {
+		t.Fatalf("未注入处理器时应报告未知命令：%q", stderr)
+	}
+
+	// 点开头的行不是元命令，仍按普通 SQL 输入处理。
+	statements, stderr = collectStatements(t, ".quit\nSELECT 1;\n")
+	if stderr != "" {
+		t.Fatalf("点开头行不应触发元命令错误：%q", stderr)
+	}
+	if len(statements) != 1 || statements[0] != ".quit\nSELECT 1;" {
+		t.Fatalf(".quit 应进入 SQL 缓冲而不是作为元命令处理：%#v", statements)
 	}
 }
 
@@ -245,6 +272,41 @@ func TestSessionUsesConfiguredPrimaryPrompt(t *testing.T) {
 	wantPrompts := []string{customPrompt, ContinuationPrompt, customPrompt, customPrompt}
 	if len(reader.prompts) != len(wantPrompts) {
 		t.Fatalf("提示符序列长度不符合预期：%#v", reader.prompts)
+	}
+	for i := range wantPrompts {
+		if reader.prompts[i] != wantPrompts[i] {
+			t.Fatalf("第 %d 个提示符 = %q，期望 %q", i, reader.prompts[i], wantPrompts[i])
+		}
+	}
+}
+
+func TestSessionSetPromptChangesNextPrompt(t *testing.T) {
+	t.Parallel()
+
+	reader := &scriptedReader{events: []scriptEvent{
+		{line: `\use other`},
+		{line: "SELECT 1;"},
+	}}
+	var stderr bytes.Buffer
+	var session *Session
+	session = NewSession(Config{
+		Stderr: &stderr,
+		Prompt: "sql-x[old]> ",
+		MetaHandler: func(_ context.Context, line string) bool {
+			if line == `\use other` {
+				session.SetPrompt("sql-x[new]> ")
+			}
+			return false
+		},
+	})
+	session.readerFactory = func() (lineReader, error) { return reader, nil }
+
+	if err := session.Run(context.Background(), func(context.Context, string) {}); err != nil {
+		t.Fatalf("Run() 返回错误：%v", err)
+	}
+	wantPrompts := []string{"sql-x[old]> ", "sql-x[new]> ", "sql-x[new]> "}
+	if len(reader.prompts) != len(wantPrompts) {
+		t.Fatalf("提示符序列不符合预期：%#v", reader.prompts)
 	}
 	for i := range wantPrompts {
 		if reader.prompts[i] != wantPrompts[i] {

@@ -120,7 +120,17 @@ func openConnection(
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := db.Open(ctx, db.Config{
+	conn, err := openSettings(ctx, settings)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, settings, nil
+}
+
+// openSettings 按已经解析完成的连接设置建立连接。交互模式切换数据库或命名
+// 连接时复用同一路径，确保 TLS、超时等驱动参数的处理保持一致。
+func openSettings(ctx context.Context, settings *config.Settings) (db.Connection, error) {
+	return db.Open(ctx, db.Config{
 		Driver:         string(settings.Driver),
 		Host:           settings.Host,
 		Port:           settings.Port,
@@ -132,10 +142,6 @@ func openConnection(
 		TLSCAFile:      settings.TLS.CAFile,
 		ConnectTimeout: settings.ConnectTimeout,
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return conn, settings, nil
 }
 
 // writeResult 写出单条语句的结果并把状态摘要写入 stderr。

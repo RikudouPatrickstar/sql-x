@@ -101,6 +101,66 @@ func (c *safeConnection) Close() error {
 	return c.inner.Close()
 }
 
+// inspector 返回底层连接的元数据查询能力。所有内置驱动都实现了 Inspector；
+// 保留类型断言是为了让未来只实现 Connection 的驱动仍能正常建立连接。
+func (c *safeConnection) inspector() (Inspector, error) {
+	inspector, ok := c.inner.(Inspector)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	return inspector, nil
+}
+
+// Databases 转发数据库列表查询，并移除错误中可能出现的密码。
+func (c *safeConnection) Databases(ctx context.Context) ([]DatabaseInfo, error) {
+	inspector, err := c.inspector()
+	if err != nil {
+		return nil, err
+	}
+	infos, err := inspector.Databases(ctx)
+	return infos, redactError(err, c.password)
+}
+
+// Schemas 转发 schema 列表查询，并移除错误中可能出现的密码。
+func (c *safeConnection) Schemas(ctx context.Context) ([]SchemaInfo, error) {
+	inspector, err := c.inspector()
+	if err != nil {
+		return nil, err
+	}
+	infos, err := inspector.Schemas(ctx)
+	return infos, redactError(err, c.password)
+}
+
+// Relations 转发表或视图列表查询，并移除错误中可能出现的密码。
+func (c *safeConnection) Relations(ctx context.Context, kind RelationKind) ([]RelationInfo, error) {
+	inspector, err := c.inspector()
+	if err != nil {
+		return nil, err
+	}
+	infos, err := inspector.Relations(ctx, kind)
+	return infos, redactError(err, c.password)
+}
+
+// Describe 转发列结构查询，并移除错误中可能出现的密码。
+func (c *safeConnection) Describe(ctx context.Context, schema, table string) ([]ColumnInfo, error) {
+	inspector, err := c.inspector()
+	if err != nil {
+		return nil, err
+	}
+	infos, err := inspector.Describe(ctx, schema, table)
+	return infos, redactError(err, c.password)
+}
+
+// Indexes 转发索引查询，并移除错误中可能出现的密码。
+func (c *safeConnection) Indexes(ctx context.Context, schema, table string) ([]IndexInfo, error) {
+	inspector, err := c.inspector()
+	if err != nil {
+		return nil, err
+	}
+	infos, err := inspector.Indexes(ctx, schema, table)
+	return infos, redactError(err, c.password)
+}
+
 // redactError 把错误文本中可能出现的密码替换为 ***。除了原始密码，还会处理
 // 拼接到连接字符串时常见的 URL 转义形式。错误不包含密码时保持原样，以便上层
 // 继续使用 errors.Is 判断错误类型。
