@@ -1,7 +1,11 @@
 package db
 
 import (
+	"context"
+	"flag"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -117,6 +121,35 @@ func TestOracleDriverConfig(t *testing.T) {
 		if _, _, err := oracleDriverConfig(unsupported); err == nil || !strings.Contains(err.Error(), "不支持 TLS 模式") {
 			t.Errorf("Oracle 不应接受 TLS 模式 %q，实际：%v", mode, err)
 		}
+	}
+}
+
+func TestOracleDoesNotParseSQLXCommandLineFlags(t *testing.T) {
+	if os.Getenv("SQLX_ORACLE_FLAG_HELPER") == "1" {
+		// 模拟 sql-x 二进制启动时标准库 flag 尚未解析、os.Args 中带有 pflag 选项
+		// 的场景。Oracle 驱动若调用 flag.Parse() 会因未知的 -i 直接退出进程。
+		flag.CommandLine = flag.NewFlagSet("sql-x", flag.ExitOnError)
+		os.Args = []string{"sql-x", "-i", "--driver", "oracle"}
+		cfg := oracleTestConfig()
+		cfg.Host = "127.0.0.1"
+		cfg.Port = 1
+		cfg.ConnectTimeout = time.Second
+		if _, err := openOracle(context.Background(), cfg); err == nil {
+			t.Fatal("连接未监听端口不应成功")
+		}
+		fmt.Println("SQLX_ORACLE_FLAG_OK")
+		return
+	}
+
+	t.Parallel()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOracleDoesNotParseSQLXCommandLineFlags$")
+	cmd.Env = append(os.Environ(), "SQLX_ORACLE_FLAG_HELPER=1")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("子进程启动 Oracle 连接失败（可能被 Oracle 驱动的 flag.Parse 终止）：%v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), "SQLX_ORACLE_FLAG_OK") {
+		t.Fatalf("子进程输出不符合预期：%s", output)
 	}
 }
 

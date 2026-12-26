@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	oracle "github.com/oracle/go-oracledb/v26/oracle"
@@ -34,6 +36,7 @@ func openOracle(ctx context.Context, cfg Config) (Connection, error) {
 		}
 	}
 
+	ensureStandardFlagsParsed()
 	connector, err := oracle.NewOracleConnector(driverConfig)
 	if err != nil {
 		cleanup()
@@ -49,6 +52,21 @@ func openOracle(ctx context.Context, cfg Config) (Connection, error) {
 		return nil, err
 	}
 	return &oracleConnection{db: database, walletDir: walletDir}, nil
+}
+
+// standardFlagsOnce 确保只对标准库全局 flag 做一次“标记已解析”处理。
+var standardFlagsOnce sync.Once
+
+// ensureStandardFlagsParsed 阻止 Oracle 官方驱动在首次创建连接器时调用
+// flag.Parse() 解析 os.Args。sql-x 使用 pflag 自行解析命令行参数，如果不提前
+// 标记标准 flag 已解析，驱动会把 sql-x 的选项（如 -i、--driver 等）当作自己
+// 的未知 flag 并直接终止进程。
+func ensureStandardFlagsParsed() {
+	standardFlagsOnce.Do(func() {
+		if !flag.Parsed() {
+			_ = flag.CommandLine.Parse([]string{})
+		}
+	})
 }
 
 // oracleDriverConfig 把 sql-x 的连接设置转换为 Oracle 官方驱动配置。
