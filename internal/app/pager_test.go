@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gdamore/tcell/v2"
+
 	"sql-x/internal/cli"
 	"sql-x/internal/db"
 	"sql-x/internal/meta"
@@ -163,5 +165,64 @@ func TestExecutePagedStatementNonRowSetWithoutPager(t *testing.T) {
 	}
 	if stdout.Len() != 0 || stderr.String() != "执行成功，影响 2 行\n" {
 		t.Fatalf("无行集语句输出不符合预期：stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+func TestExecutePagedStatementScreenInitFailureKeepsAllRows(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := dir + "/app.db"
+	createDatabaseFile(t, dbPath)
+	ctx := context.Background()
+	opts, err := cli.Parse([]string{"--driver", "sqlite", "--path", dbPath, "--allow-write"})
+	if err != nil {
+		t.Fatalf("解析参数失败：%v", err)
+	}
+	settings, err := resolveSettings(opts, nil, nil)
+	if err != nil {
+		t.Fatalf("解析设置失败：%v", err)
+	}
+	conn, err := openSettings(ctx, settings)
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败：%v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Execute(ctx, `CREATE TABLE items (id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatalf("建表失败：%v", err)
+	}
+	if _, err := conn.Execute(ctx, `WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 200) INSERT INTO items (id) SELECT n FROM c`); err != nil {
+		t.Fatalf("写入测试数据失败：%v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	session := &interactiveSession{
+		conn:      conn,
+		settings:  settings,
+		stdout:    &stdout,
+		stderr:    &stderr,
+		pagerMode: pagerAuto,
+		newPagerScreen: func() (tcell.Screen, error) {
+			return nil, errors.New("无法创建屏幕")
+		},
+	}
+	if err := session.executePagedStatement(ctx, `SELECT id FROM items ORDER BY id`); err != nil {
+		t.Fatalf("查看器初始化失败应回退输出而不是返回错误：%v", err)
+	}
+	if stderr.String() != "返回 200 行\n" {
+		t.Fatalf("回退摘要 = %q，期望 %q", stderr.String(), "返回 200 行\n")
+	}
+	lines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+	dataLines := 0
+	for _, line := range lines {
+		if strings.HasPrefix(line, "| ") {
+			dataLines++
+		}
+	}
+	if dataLines != 201 {
+		t.Fatalf("回退输出应包含表头和全部 200 行（共 201 行），实际 %d 行：\n%s", dataLines, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "| 1 ") || !strings.Contains(stdout.String(), "| 200 ") {
+		t.Fatalf("回退输出缺少首行或末行：\n%s", stdout.String())
 	}
 }

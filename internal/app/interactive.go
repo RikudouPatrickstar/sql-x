@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-isatty"
 
 	"sql-x/internal/cli"
@@ -68,6 +69,9 @@ type interactiveSession struct {
 	pagerMode pagerMode
 	stdinTTY  bool
 	stdoutTTY bool
+
+	// newPagerScreen 允许测试覆盖查看器屏幕创建失败的回退路径。
+	newPagerScreen func() (tcell.Screen, error)
 }
 
 // interactivePlan 返回交互模式固定使用的表格输出计划。
@@ -243,9 +247,10 @@ func (s *interactiveSession) executePagedStatement(stmtCtx context.Context, sqlT
 	}
 
 	outcome, runErr := pager.Run(pager.Config{
-		Source:  cursor,
-		Context: stmtCtx,
-		Cancel:  cancelQuery,
+		Source:    cursor,
+		Context:   stmtCtx,
+		Cancel:    cancelQuery,
+		NewScreen: s.newPagerScreen,
 	})
 	if runErr != nil {
 		// 屏幕初始化失败时 pager 已把采样行和游标剩余行合并为完整结果。

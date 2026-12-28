@@ -457,7 +457,7 @@ func TestRunScreenInitFailureFallbackKeepsAllRows(t *testing.T) {
 
 	outcome, err := Run(Config{
 		Source: source,
-		newScreen: func() (tcell.Screen, error) {
+		NewScreen: func() (tcell.Screen, error) {
 			return nil, errors.New("无法创建屏幕")
 		},
 	})
@@ -494,7 +494,7 @@ func TestRunScreenInitFailureAfterScreenCreationKeepsAllRows(t *testing.T) {
 	source := newSliceSource([]string{"c"}, rows)
 	outcome, err := Run(Config{
 		Source: source,
-		newScreen: func() (tcell.Screen, error) {
+		NewScreen: func() (tcell.Screen, error) {
 			return &failingInitScreen{
 				Screen: tcell.NewSimulationScreen("UTF-8"),
 				err:    errors.New("终端不可用"),
@@ -527,7 +527,7 @@ func TestRunScreenInitFailurePreservesSampleReadError(t *testing.T) {
 	}
 	outcome, err := Run(Config{
 		Source: source,
-		newScreen: func() (tcell.Screen, error) {
+		NewScreen: func() (tcell.Screen, error) {
 			return nil, errors.New("无法创建屏幕")
 		},
 	})

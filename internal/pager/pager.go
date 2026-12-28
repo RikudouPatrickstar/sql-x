@@ -35,13 +35,15 @@ type Config struct {
 	Cancel context.CancelFunc
 	// Screen 允许测试注入已经 Init 的模拟屏幕，为 nil 时创建真实终端屏幕。
 	Screen tcell.Screen
+	// NewScreen 允许测试注入屏幕创建函数（可返回错误以覆盖初始化失败路径），
+	// 为 nil 时使用 tcell.NewScreen。
+	NewScreen func() (tcell.Screen, error)
 
 	// 以下字段供包内测试调整，不影响生产行为。
 	sampleLimit    int
 	memoryRowLimit int
 	onReady        func()
 	onFrame        func()
-	newScreen      func() (tcell.Screen, error)
 }
 
 // Outcome 描述查看器退出时的状态。
@@ -104,8 +106,8 @@ func Run(cfg Config) (Outcome, error) {
 	screen := cfg.Screen
 	if screen == nil {
 		var err error
-		if cfg.newScreen != nil {
-			screen, err = cfg.newScreen()
+		if cfg.NewScreen != nil {
+			screen, err = cfg.NewScreen()
 		} else {
 			screen, err = tcell.NewScreen()
 		}
