@@ -273,6 +273,27 @@ func TestInsertDuplicateColumnsAndPostgresNul(t *testing.T) {
 		t.Fatalf("重复列名应提示使用 AS 起别名，实际：%v", err)
 	}
 
+	// 不区分大小写的方言应把仅大小写不同的列名视为重复。
+	caseInsensitive := &db.Result{
+		Columns: []string{"A", "a"},
+		Rows:    [][]db.Value{{db.TextValue("1"), db.TextValue("2")}},
+	}
+	for _, dialect := range []sqlscan.Dialect{
+		sqlscan.DialectMySQL, sqlscan.DialectMariaDB, sqlscan.DialectSQLite, sqlscan.DialectSQLServer,
+	} {
+		if _, err := renderInsert(t, caseInsensitive, dialect, "t", 1); err == nil ||
+			!strings.Contains(err.Error(), "重复列名") {
+			t.Fatalf("方言 %s 中仅大小写不同的列名应视为重复，实际：%v", dialect, err)
+		}
+	}
+	// PostgreSQL 和 Oracle 的带引号标识符区分大小写，大小写不同的列名合法。
+	for _, dialect := range []sqlscan.Dialect{sqlscan.DialectPostgres, sqlscan.DialectOracle} {
+		out, err := renderInsert(t, caseInsensitive, dialect, "t", 1)
+		if err != nil || !strings.Contains(out, `("A", "a")`) {
+			t.Fatalf("方言 %s 不应拒绝大小写不同的列名：out=%q err=%v", dialect, out, err)
+		}
+	}
+
 	nul := &db.Result{
 		Columns: []string{"id", "name"},
 		Rows: [][]db.Value{

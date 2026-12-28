@@ -46,10 +46,11 @@ func (w *insertStreamWriter) Begin(columns []string, columnTypes []string) error
 	}
 	seen := make(map[string]struct{}, len(columns))
 	for _, column := range columns {
-		if _, exists := seen[column]; exists {
+		key := insertColumnKey(w.dialect, column)
+		if _, exists := seen[key]; exists {
 			return fmt.Errorf("结果集中存在重复列名 %q，请在查询中使用 AS 为列起别名", column)
 		}
-		seen[column] = struct{}{}
+		seen[key] = struct{}{}
 	}
 
 	segments, err := parseQualifiedIdentifier(w.table)
@@ -317,6 +318,20 @@ func readUnquotedIdentifier(text string, start int) (string, int, error) {
 	return segment, i, nil
 }
 
+// insertColumnKey 返回判断重复列名使用的键。MySQL、MariaDB、SQLite 和
+// SQL Server 的列名不区分大小写，仅大小写不同的列名会指向同一列，因此按
+// 小写比较；PostgreSQL 和 Oracle 的带引号标识符区分大小写，保持原样。
+func insertColumnKey(dialect sqlscan.Dialect, column string) string {
+	switch dialect {
+	case sqlscan.DialectMySQL, sqlscan.DialectMariaDB, sqlscan.DialectSQLite, sqlscan.DialectSQLServer:
+		return strings.ToLower(column)
+	default:
+		return column
+	}
+}
+
+// insertLiteral 生成单元格的字面量，数值和布尔列按列类型输出不带引号的
+// 形式，其余按字符串字面量输出。
 func insertLiteral(dialect sqlscan.Dialect, cell db.Value, columnType, column string, rowNumber int) (string, error) {
 	switch cell.Kind {
 	case db.KindNull:

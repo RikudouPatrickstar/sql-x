@@ -121,7 +121,9 @@ INSERT 输出：
   sqlite 和 oracle 暂不按布尔类型处理。
   标识符引用：postgres、sqlite、oracle 使用双引号，mysql、mariadb 使用
   反引号，sqlserver 使用方括号；--insert-table 支持 schema.table 和带
-  引号、反引号或方括号的段，段内可以包含点。
+  引号、反引号或方括号的段，段内可以包含点。未加引号的表名段按方言折叠
+  大小写：postgres 转小写，oracle 转大写，其他方言保持原样；加引号的段
+  保留原大小写。
   文本字面量：postgres 双写单引号，值含反斜杠时改用 E'...' 并转义反斜杠
   和控制字符；mysql、mariadb 双写单引号并把反斜杠和控制字符转义为
   \\、\n、\r、\0、\Z、\t 等；sqlite、oracle 只双写单引号；sqlserver
