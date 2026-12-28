@@ -3,12 +3,16 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	modernsqlite "modernc.org/sqlite"
 
 	"sql-x/internal/config"
 	"sql-x/internal/db"
@@ -344,6 +348,156 @@ func TestSQLiteOutputFormatsAndFiles(t *testing.T) {
 	badOutput := runTest(t, []string{"-e", "SELECT 1", "--driver", "sqlite", "--path", dbPath, "--output", filepath.Join(dir, "missing", "out.csv")}, "", nil, nil)
 	if badOutput.code != ExitFailure || !strings.Contains(badOutput.stderr, "创建输出文件") || strings.Contains(badOutput.stderr, "返回 1 行") {
 		t.Fatalf("输出文件创建失败的处理不符合预期：%+v", badOutput)
+	}
+}
+
+func TestInsertOptionValidation(t *testing.T) {
+	t.Parallel()
+
+	base := []string{"-e", "SELECT 1", "--driver", "sqlite", "--path", ":memory:"}
+	cases := []struct {
+		name     string
+		extra    []string
+		contains string
+	}{
+		{"insert 缺少目标表", []string{"--format", "insert"}, "insert 格式必须通过 --insert-table"},
+		{"insert 目标表为空白", []string{"--format", "insert", "--insert-table", "  "}, "insert 格式必须通过 --insert-table"},
+		{"csv 传 insert-table", []string{"--format", "csv", "--insert-table", "t"}, "--insert-table 只能与 --format insert"},
+		{"默认 table 传 insert-table", []string{"--insert-table", "t"}, "--insert-table 只能与 --format insert"},
+		{"json 传 insert-batch", []string{"--format", "json", "--insert-batch", "2"}, "--insert-batch 只能与 --format insert"},
+		{"csv 传 insert-batch", []string{"--format", "csv", "--insert-batch", "2"}, "--insert-batch 只能与 --format insert"},
+		{"insert 配 no-header", []string{"--format", "insert", "--insert-table", "t", "--no-header"}, "--no-header"},
+		{"insert-batch 为 0", []string{"--format", "insert", "--insert-table", "t", "--insert-batch", "0"}, "--insert-batch 的值无效"},
+		{"insert-batch 为负数", []string{"--insert-batch", "-1"}, "--insert-batch 的值无效"},
+		{"交互模式不支持 insert", []string{"-i", "--format", "insert", "--insert-table", "t"}, "交互模式只支持 table"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			args := append(append([]string{}, base...), tt.extra...)
+			// 交互模式与 -e 冲突，单独构造参数。
+			if strings.Contains(tt.name, "交互模式") {
+				args = append([]string{"--driver", "sqlite", "--path", ":memory:"}, tt.extra...)
+			}
+			got := runTest(t, args, "", nil, nil)
+			if got.code != ExitUsage {
+				t.Fatalf("退出码 = %d，期望 %d（stderr=%q）", got.code, ExitUsage, got.stderr)
+			}
+			if got.stdout != "" || !strings.Contains(got.stderr, "错误：") || !strings.Contains(got.stderr, tt.contains) || !strings.Contains(got.stderr, "sql-x --help") {
+				t.Fatalf("错误输出不符合预期：%+v", got)
+			}
+		})
+	}
+}
+
+func TestSQLiteInsertEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "app.db")
+	createDatabaseFile(t, dbPath)
+	base := []string{"--driver", "sqlite", "--path", dbPath}
+
+	if got := runTest(t, append([]string{
+		"-e", "CREATE TABLE source_users (id INTEGER, name TEXT, note TEXT, data BLOB)",
+		"--allow-write",
+	}, base...), "", nil, nil); got.code != ExitSuccess {
+		t.Fatalf("创建源表失败：%+v", got)
+	}
+	if got := runTest(t, append([]string{
+		"-e", `INSERT INTO source_users (id, name, note, data) VALUES
+			(1, 'Alice', 'O''Brien', x'deadbeef'),
+			(2, '张三', 'line1' || char(10) || 'line2', NULL),
+			(3, 'back\slash', NULL, x'00ff')`,
+		"--allow-write",
+	}, base...), "", nil, nil); got.code != ExitSuccess {
+		t.Fatalf("写入源表失败：%+v", got)
+	}
+	if got := runTest(t, append([]string{
+		"-e", "CREATE TABLE target_users (id INTEGER, name TEXT, note TEXT, data BLOB)",
+		"--allow-write",
+	}, base...), "", nil, nil); got.code != ExitSuccess {
+		t.Fatalf("创建目标表失败：%+v", got)
+	}
+
+	outPath := filepath.Join(dir, "export.sql")
+	exported := runTest(t, append([]string{
+		"-e", "SELECT id, name, note, data FROM source_users ORDER BY id",
+		"--format", "insert", "--insert-table", "target_users", "--insert-batch", "2",
+		"--output", outPath,
+	}, base...), "", nil, nil)
+	if exported.code != ExitSuccess || exported.stdout != "" || exported.stderr != "返回 3 行\n" {
+		t.Fatalf("导出 INSERT 失败：%+v", exported)
+	}
+	contentBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(contentBytes)
+	if strings.Count(content, `INSERT INTO "target_users"`) != 2 || !strings.HasSuffix(content, ";\n") {
+		t.Fatalf("导出的 INSERT 语句不符合预期：\n%s", content)
+	}
+	if !strings.Contains(content, "('1', 'Alice', 'O''Brien', X'DEADBEEF')") {
+		t.Fatalf("导出的文本或二进制字面量不符合预期：\n%s", content)
+	}
+
+	connector, err := modernsqlite.NewConnector(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := sql.OpenDB(connector)
+	defer func() { _ = database.Close() }()
+	if _, err := database.ExecContext(context.Background(), content); err != nil {
+		t.Fatalf("执行导出的 SQL 失败：%v\n%s", err, content)
+	}
+
+	query := func(table string) [][]string {
+		rows, err := database.QueryContext(context.Background(),
+			"SELECT CAST(id AS TEXT), COALESCE(name, '<NULL>'), COALESCE(note, '<NULL>'), COALESCE(hex(data), '<NULL>') FROM "+table+" ORDER BY id")
+		if err != nil {
+			t.Fatalf("查询 %s 失败：%v", table, err)
+		}
+		defer rows.Close()
+		var result [][]string
+		for rows.Next() {
+			var id, name, note, data string
+			if err := rows.Scan(&id, &name, &note, &data); err != nil {
+				t.Fatalf("读取 %s 失败：%v", table, err)
+			}
+			result = append(result, []string{id, name, note, data})
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("遍历 %s 失败：%v", table, err)
+		}
+		return result
+	}
+	sourceRows := query("source_users")
+	targetRows := query("target_users")
+	if !reflect.DeepEqual(sourceRows, targetRows) {
+		t.Fatalf("目标表数据与源表不一致：\nsource=%q\ntarget=%q", sourceRows, targetRows)
+	}
+	if len(sourceRows) != 3 || sourceRows[2][1] != `back\slash` || sourceRows[1][2] != "line1\nline2" {
+		t.Fatalf("测试数据未按预期写入源表：%q", sourceRows)
+	}
+
+	// --output - 与 --max-rows 对 insert 正常生效。
+	limited := runTest(t, append([]string{
+		"-e", "SELECT id, name FROM source_users ORDER BY id",
+		"--format", "insert", "--insert-table", "target_users",
+		"--output", "-", "--max-rows", "2", "--insert-batch", "2",
+	}, base...), "", nil, nil)
+	wantLimited := "INSERT INTO \"target_users\" (\"id\", \"name\") VALUES ('1', 'Alice'), ('2', '张三');\n"
+	if limited.code != ExitSuccess || limited.stdout != wantLimited ||
+		limited.stderr != "返回前 2 行（已达到 --max-rows 上限）\n" {
+		t.Fatalf("insert 的 --output - 或 --max-rows 输出不符合预期：%+v", limited)
+	}
+
+	empty := runTest(t, append([]string{
+		"-e", "SELECT id, name FROM source_users WHERE 0",
+		"--format", "insert", "--insert-table", "target_users",
+	}, base...), "", nil, nil)
+	if empty.code != ExitSuccess || empty.stdout != "" || empty.stderr != "返回 0 行\n" {
+		t.Fatalf("insert 空结果集不应输出内容：%+v", empty)
 	}
 }
 

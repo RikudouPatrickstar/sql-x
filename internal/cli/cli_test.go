@@ -18,8 +18,11 @@ func TestParseDefaultsAndSQLSource(t *testing.T) {
 	if !opts.HasSQLFile || opts.SQLFile != "query.sql" || opts.ExecuteSet {
 		t.Fatalf("SQL 文件参数解析不符合预期：%+v", opts)
 	}
-	if opts.AllowWrite || opts.Interactive || opts.ConfigPathSet || opts.ConnectionSet || opts.DriverSet || opts.FormatSet || opts.OutputSet || opts.NoHeader || opts.MaxRowsSet {
+	if opts.AllowWrite || opts.Interactive || opts.ConfigPathSet || opts.ConnectionSet || opts.DriverSet || opts.FormatSet || opts.OutputSet || opts.NoHeader || opts.MaxRowsSet || opts.InsertTableSet || opts.InsertBatchSet {
 		t.Fatalf("默认选项不应被标记为已设置：%+v", opts)
+	}
+	if opts.InsertBatch != 1 {
+		t.Fatalf("--insert-batch 默认值应为 1：%+v", opts)
 	}
 
 	opts, err = Parse([]string{"-e", "SELECT 1"})
@@ -79,6 +82,19 @@ func TestParseDefaultsAndSQLSource(t *testing.T) {
 	opts, err = Parse([]string{"-e", "SELECT 1", "--max-rows", "10"})
 	if err != nil || !opts.MaxRowsSet || opts.MaxRows != 10 {
 		t.Fatalf("--max-rows 解析不符合预期：opts=%+v err=%v", opts, err)
+	}
+
+	opts, err = Parse([]string{
+		"-e", "SELECT 1", "--format", "insert",
+		"--insert-table", "public.users", "--insert-batch", "5",
+	})
+	if err != nil {
+		t.Fatalf("Parse() 返回错误：%v", err)
+	}
+	if !opts.FormatSet || opts.Format != "insert" ||
+		!opts.InsertTableSet || opts.InsertTable != "public.users" ||
+		!opts.InsertBatchSet || opts.InsertBatch != 5 {
+		t.Fatalf("insert 选项解析不符合预期：%+v", opts)
 	}
 }
 
@@ -261,6 +277,9 @@ func TestParseErrors(t *testing.T) {
 		{"max-rows 为 0", []string{"-e", "SELECT 1", "--max-rows", "0"}, "--max-rows"},
 		{"max-rows 为负数", []string{"-e", "SELECT 1", "--max-rows", "-1"}, "--max-rows"},
 		{"max-rows 不是整数", []string{"-e", "SELECT 1", "--max-rows", "abc"}, "invalid argument"},
+		{"insert-batch 为 0", []string{"-e", "SELECT 1", "--insert-batch", "0"}, "--insert-batch"},
+		{"insert-batch 为负数", []string{"-e", "SELECT 1", "--insert-batch", "-2"}, "--insert-batch"},
+		{"insert-batch 不是整数", []string{"-e", "SELECT 1", "--insert-batch", "abc"}, "invalid argument"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {

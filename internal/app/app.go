@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"sql-x/internal/cli"
 	"sql-x/internal/config"
@@ -94,8 +95,25 @@ func run(
 		return ExitUsage
 	}
 	if !interactive && plan.Format == output.FormatTable && !stdoutTTY {
-		fmt.Fprint(stderr, "错误：table 格式仅用于终端展示，当前标准输出不是终端，请使用 --format csv、tsv、json、jsonl（别名 ndjson）或 markdown\n使用 sql-x --help 查看用法。\n")
+		fmt.Fprint(stderr, "错误：table 格式仅用于终端展示，当前标准输出不是终端，请使用 --format csv、tsv、json、jsonl（别名 ndjson）、markdown 或 insert\n使用 sql-x --help 查看用法。\n")
 		return ExitUsage
+	}
+	if plan.Format == output.FormatInsert {
+		if strings.TrimSpace(opts.InsertTable) == "" {
+			fmt.Fprint(stderr, "错误：insert 格式必须通过 --insert-table <TABLE> 指定目标表\n使用 sql-x --help 查看用法。\n")
+			return ExitUsage
+		}
+		plan.InsertTable = opts.InsertTable
+		plan.InsertBatch = opts.InsertBatch
+	} else {
+		if opts.InsertTableSet {
+			fmt.Fprint(stderr, "错误：--insert-table 只能与 --format insert 一起使用\n使用 sql-x --help 查看用法。\n")
+			return ExitUsage
+		}
+		if opts.InsertBatchSet {
+			fmt.Fprint(stderr, "错误：--insert-batch 只能与 --format insert 一起使用\n使用 sql-x --help 查看用法。\n")
+			return ExitUsage
+		}
 	}
 	if !opts.ConnectionSet && !opts.DriverSet {
 		fmt.Fprint(stderr, "错误：必须指定数据库连接：请使用 --connection <NAME> 或 --driver <DRIVER>\n使用 sql-x --help 查看用法。\n")
@@ -112,7 +130,13 @@ func run(
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
 	}
-	scanner, err := scannerForDriver(settings.Driver)
+	dialect, err := dialectForDriver(settings.Driver)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误：%v\n", err)
+		return ExitFailure
+	}
+	plan.Dialect = dialect
+	scanner, err := sqlscan.NewScanner(dialect)
 	if err != nil {
 		fmt.Fprintf(stderr, "错误：%v\n", err)
 		return ExitFailure
@@ -354,24 +378,31 @@ func resolveSettings(
 	return config.Resolve(opts.Overrides(), getenv, autoCandidates)
 }
 
-// scannerForDriver 返回驱动对应的 SQL 方言扫描器。
-func scannerForDriver(driver config.Driver) (*sqlscan.Scanner, error) {
-	var dialect sqlscan.Dialect
+// dialectForDriver 把配置中的驱动映射为 SQL 方言，供扫描器和输出格式复用。
+func dialectForDriver(driver config.Driver) (sqlscan.Dialect, error) {
 	switch driver {
 	case config.DriverPostgres:
-		dialect = sqlscan.DialectPostgres
+		return sqlscan.DialectPostgres, nil
 	case config.DriverMySQL:
-		dialect = sqlscan.DialectMySQL
+		return sqlscan.DialectMySQL, nil
 	case config.DriverMariaDB:
-		dialect = sqlscan.DialectMariaDB
+		return sqlscan.DialectMariaDB, nil
 	case config.DriverSQLite:
-		dialect = sqlscan.DialectSQLite
+		return sqlscan.DialectSQLite, nil
 	case config.DriverSQLServer:
-		dialect = sqlscan.DialectSQLServer
+		return sqlscan.DialectSQLServer, nil
 	case config.DriverOracle:
-		dialect = sqlscan.DialectOracle
+		return sqlscan.DialectOracle, nil
 	default:
-		return nil, fmt.Errorf("不支持的数据库驱动 %q", driver)
+		return "", fmt.Errorf("不支持的数据库驱动 %q", driver)
+	}
+}
+
+// scannerForDriver 返回驱动对应的 SQL 方言扫描器。
+func scannerForDriver(driver config.Driver) (*sqlscan.Scanner, error) {
+	dialect, err := dialectForDriver(driver)
+	if err != nil {
+		return nil, err
 	}
 	return sqlscan.NewScanner(dialect)
 }

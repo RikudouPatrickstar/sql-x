@@ -53,14 +53,18 @@ type Options struct {
 	ConnectTimeout time.Duration
 	TimeoutSet     bool
 
-	Format     string
-	FormatSet  bool
-	Output     string
-	OutputSet  bool
-	NoHeader   bool
-	NoPager    bool
-	MaxRows    int
-	MaxRowsSet bool
+	Format         string
+	FormatSet      bool
+	Output         string
+	OutputSet      bool
+	NoHeader       bool
+	NoPager        bool
+	MaxRows        int
+	MaxRowsSet     bool
+	InsertTable    string
+	InsertTableSet bool
+	InsertBatch    int
+	InsertBatchSet bool
 
 	Help    bool
 	Version bool
@@ -185,6 +189,8 @@ func Parse(args []string) (*Options, error) {
 	fs.StringVarP(&opts.Output, "output", "o", "", "输出文件")
 	fs.BoolVar(&opts.NoHeader, "no-header", false, "省略表头")
 	fs.IntVar(&opts.MaxRows, "max-rows", 0, "最多输出 N 行")
+	fs.StringVar(&opts.InsertTable, "insert-table", "", "insert 输出格式的目标表")
+	fs.IntVar(&opts.InsertBatch, "insert-batch", 1, "每条 INSERT 语句合并的行数")
 	fs.BoolVar(&opts.NoPager, "no-pager", false, "禁用交互模式的内置全屏分页查看器")
 
 	fs.BoolVarP(&opts.Help, "help", "h", false, "显示帮助")
@@ -211,6 +217,7 @@ func Parse(args []string) (*Options, error) {
 	opts.TLSCAFileSet = fs.Changed("tls-ca")
 	opts.FormatSet = fs.Changed("format")
 	opts.OutputSet = fs.Changed("output")
+	opts.InsertTableSet = fs.Changed("insert-table")
 
 	if len(rawParams) > 0 {
 		params := make(map[string]string, len(rawParams))
@@ -235,6 +242,13 @@ func Parse(args []string) (*Options, error) {
 			return nil, fmt.Errorf("--max-rows 的值无效：必须为正整数")
 		}
 		opts.MaxRowsSet = true
+	}
+
+	if fs.Changed("insert-batch") {
+		if opts.InsertBatch <= 0 {
+			return nil, fmt.Errorf("--insert-batch 的值无效：必须为正整数")
+		}
+		opts.InsertBatchSet = true
 	}
 
 	if fs.Changed("connect-timeout") {
