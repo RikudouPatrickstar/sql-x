@@ -211,7 +211,7 @@ func formatOracleType(dataType string, dataLength, charLength int, hasPrecision 
 		}
 	case upper == "NUMBER":
 		if hasPrecision {
-			if hasScale && scale > 0 {
+			if hasScale && scale != 0 {
 				return fmt.Sprintf("NUMBER(%d,%d)", precision, scale)
 			}
 			return fmt.Sprintf("NUMBER(%d)", precision)

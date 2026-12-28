@@ -226,6 +226,37 @@ func TestOracleTypeHelpers(t *testing.T) {
 	}
 }
 
+func TestFormatOracleTypeNUMBER(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		dataType     string
+		hasPrecision bool
+		precision    int
+		hasScale     bool
+		scale        int
+		want         string
+	}{
+		{"负小数位", "NUMBER", true, 5, true, -2, "NUMBER(5,-2)"},
+		{"正小数位", "NUMBER", true, 10, true, 2, "NUMBER(10,2)"},
+		{"零小数位", "NUMBER", true, 10, true, 0, "NUMBER(10)"},
+		{"无小数位信息", "NUMBER", true, 10, false, 0, "NUMBER(10)"},
+		{"无精度", "NUMBER", false, 0, false, 0, "NUMBER"},
+		{"小写类型名", "number", true, 5, true, -2, "NUMBER(5,-2)"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := formatOracleType(tt.dataType, 0, 0, tt.hasPrecision, tt.precision, tt.hasScale, tt.scale)
+			if got != tt.want {
+				t.Fatalf("formatOracleType(%q, precision=%d/%v, scale=%d/%v) = %q，期望 %q",
+					tt.dataType, tt.precision, tt.hasPrecision, tt.scale, tt.hasScale, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestDecodeValueFloat32(t *testing.T) {
 	t.Parallel()
 
