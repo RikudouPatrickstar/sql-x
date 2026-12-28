@@ -1,6 +1,6 @@
 # sql-x
 
-`sql-x` 是一个纯 Go 编写的命令行工具，用于对数据库执行单条 SQL 或进入交互式会话。终端默认显示表格，导出支持 CSV、TSV、JSON、JSONL 和 Markdown。默认只允许只读查询。数据库连接定义在 YAML 配置的命名连接中，也可以用命令行参数临时覆盖。
+`sql-x` 是一个纯 Go 编写的命令行工具，用于对数据库执行单条 SQL 或进入交互式会话。终端默认显示表格，导出支持 CSV、TSV、JSON、JSONL、Markdown 和 INSERT 语句。默认只允许只读查询。数据库连接定义在 YAML 配置的命名连接中，也可以用命令行参数临时覆盖。
 
 ## 特性
 
@@ -9,7 +9,7 @@
 - SQL 可来自文件、标准输入（`-`）、`-e/--execute`，或通过 `-i/--interactive` 进入交互式会话（未提供 SQL 且标准输入是终端时自动进入）。
 - 支持用 `--param NAME=VALUE` 替换 SQL 中的 `${NAME}` 占位符（仅非交互模式）。
 - 默认只读，`INSERT`、`UPDATE`、`DELETE`、DDL 等写操作必须显式传入 `--allow-write`。
-- 终端默认显示 `table` 表格，交互模式固定使用 `table`；导出支持 `csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）和 `markdown`。非交互导出逐行流式输出，可用 `--max-rows` 限制行数。
+- 终端默认显示 `table` 表格，交互模式固定使用 `table`；导出支持 `csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）、`markdown` 和 `insert`。非交互导出逐行流式输出，可用 `--max-rows` 限制行数。
 - 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
 - YAML 配置支持多个命名连接，连接必须显式选择，不提供默认连接。配置文件路径可由 `SQL_X_CONFIG` 指定。
 
@@ -49,6 +49,9 @@ sql-x report.sql --connection prod --param id=1 --format csv > result.csv
 
 # 从标准输入读取 SQL
 cat query.sql | sql-x - --connection prod --format jsonl
+
+# 导出为 INSERT 语句，每两行合并为一条语句
+sql-x -e "SELECT id, name FROM users ORDER BY id" --connection prod --format insert --insert-table public.users --insert-batch 2
 
 # 进入交互模式（未传 SQL 且 stdin 是终端时也可自动进入）
 sql-x -i --connection prod
@@ -134,6 +137,10 @@ sql-x -e "SELECT 1 AS n" --connection prod --format csv --no-header
 
 # 最多输出 5 行
 sql-x -e "SELECT * FROM big_table" --connection prod --format csv --max-rows 5
+
+# 导出 INSERT 语句到文件，批量合并与限制行数同样生效
+sql-x -e "SELECT id, name FROM users ORDER BY id" --connection prod --format insert --insert-table public.users --insert-batch 2 --output restore.sql
+sql-x -e "SELECT id, name FROM users ORDER BY id" --connection prod --format insert --insert-table public.users --max-rows 10 --output -
 ```
 
 ### 连接与配置
@@ -196,6 +203,12 @@ sql-x -i --no-pager --connection prod
 - `sql-x -e "SELECT 1" --format json --no-header`：`--no-header` 只适用于 CSV 和 TSV。
 - `sql-x -e "SELECT 1" --no-header`：终端默认使用 `table`，需要显式指定 `--format csv --no-header`。
 - `sql-x -e "SELECT 1" --max-rows 0`：`--max-rows` 必须为正整数。
+- `sql-x -e "SELECT 1" --format insert`：`insert` 格式必须通过 `--insert-table <TABLE>` 指定目标表。
+- `sql-x -e "SELECT 1" --format csv --insert-table users`：`--insert-table` 只能与 `--format insert` 一起使用。
+- `sql-x -e "SELECT 1" --format json --insert-batch 2`：`--insert-batch` 只能与 `--format insert` 一起使用。
+- `sql-x -e "SELECT 1" --format insert --insert-table users --insert-batch 0`：`--insert-batch` 必须为正整数。
+- `sql-x -e "SELECT 1" --format insert --insert-table users --no-header`：`--no-header` 只适用于 CSV 和 TSV。
+- `sql-x -e "SELECT 1" --format insert --insert-table users -i`：交互模式只支持 `table`，不支持 `insert`。
 
 **连接与配置**
 
@@ -255,6 +268,8 @@ sql-x [选项] -i
 | `-o, --output <FILE>` | 输出文件，`-` 表示标准输出（交互模式不支持） |
 | `--no-header` | 省略 CSV 或 TSV 表头 |
 | `--max-rows <N>` | 最多输出 N 行，N 必须为正整数（仅非交互模式） |
+| `--insert-table <TABLE>` | `insert` 格式的目标表，支持 `schema.table` 和带引号段（仅 `insert` 格式必填） |
+| `--insert-batch <N>` | `insert` 格式每条语句合并的行数，默认 `1`，N 必须为正整数（仅 `insert` 格式可用） |
 | `--no-pager` | 禁用交互模式的内置全屏分页查看器 |
 | `-h, --help` | 显示完整帮助 |
 | `--version` | 显示版本 |
@@ -441,9 +456,11 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 | `--output -` | 写入标准输出，省略 `--format` 时同样按 `csv` 输出 |
 | `--no-header` | 仅 `csv` 和 `tsv` 可用，省略表头行 |
 | `--max-rows N` | 最多输出 N 行，达到上限时在状态摘要中提示结果可能被截断 |
+| `--insert-table TABLE` | `insert` 格式的目标表，必填，支持 `schema.table` 和带引号段 |
+| `--insert-batch N` | `insert` 格式每条语句合并的行数，默认 `1`，仅 `insert` 格式可用 |
 
 - `table` 只用于终端展示，不能与 `--output` 同时使用（包括 `--output -`）。交互模式固定使用 `table` 格式，禁止 `--output` 和 `--max-rows`，结果直接写到标准输出。
-- 非交互模式下 `csv`、`tsv`、`json`、`jsonl` 和 `markdown` 按游标逐行写出，sql-x 不额外缓存全部结果。`table` 需要先计算列宽，会收集完整结果后再输出。
+- 非交互模式下 `csv`、`tsv`、`json`、`jsonl`、`markdown` 和 `insert` 按游标逐行写出，sql-x 不额外缓存全部结果。`table` 需要先计算列宽，会收集完整结果后再输出。
 - `--output FILE` 会先写入同目录临时文件，全部成功后再替换目标文件，中途失败会清理临时文件；非 Windows 平台会保留原文件，Windows 替换阶段极端失败时旧文件可能无法保留。
 - `--max-rows` 达到上限后会再读取一行判断是否截断，摘要显示 `返回前 N 行（已达到 --max-rows 上限）`。结果恰好为 N 行时仍显示 `返回 N 行`。
 - 中途发生数据库读取错误或写入错误时，标准输出可能已有部分内容，`json` 等格式可能不是完整文档。文件输出不会提交未完成的内容。
@@ -451,7 +468,35 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 - `table` 和 `markdown` 中，`NULL` 显示为 `NULL`，二进制值显示为 `<N bytes>`，换行、制表符和其他控制字符会被转义。Markdown 还会转义 `|` 和 `\`。
 - `csv` 和 `tsv` 中，`NULL` 写为空字段，二进制值写为小写并带 `0x` 前缀的十六进制字符串。字段需要时按 CSV 规则加引号，换行符为 `\n`。
 - `json` 输出紧凑 JSON 数组，`jsonl` 每行输出一个对象。`NULL` 为 `null`，二进制值为 `"0x..."` 字符串。普通值统一按文本保存，因此数字和日期在 JSON 中也是字符串。重复列名的后续列追加 `_2`、`_3` 等后缀。
-- 空结果集仍保留结构：`table`、`csv`、`tsv`、`markdown` 保留表头，`json` 输出 `[]`，`jsonl` 不输出内容。不返回行集的语句（如 `INSERT`、`UPDATE`、DDL）不产生 stdout 输出，只在 stderr 报告状态及受影响行数（若有）。
+- 空结果集仍保留结构：`table`、`csv`、`tsv`、`markdown` 保留表头，`json` 输出 `[]`，`jsonl` 和 `insert` 不输出内容。不返回行集的语句（如 `INSERT`、`UPDATE`、DDL）不产生 stdout 输出，只在 stderr 报告状态及受影响行数（若有）。
+
+### INSERT 输出格式
+
+`--format insert --insert-table <TABLE>` 按查询结果生成 INSERT 语句，始终显式写出列清单，每条语句以分号加换行结束。`--insert-batch N` 默认是 `1`，大于 `1` 时每 N 行合并为一条多行 VALUES 语句，最后不足 N 行的部分单独成条：
+
+```sql
+INSERT INTO "public"."users" ("id", "name") VALUES ('1', 'Alice');
+INSERT INTO "public"."users" ("id", "name") VALUES ('1', 'Alice'), ('2', 'Bob');
+```
+
+- 目标表名由 `--insert-table` 指定，按点拆分为多个段，支持 `public.users`、`` `my schema`.users ``、`public."my.table"`、`[dbo].[users]` 等写法。带双引号、反引号或方括号包裹的段内可以包含点和成对转义引号，去掉原有引号后按目标方言重新引用。
+- 标识符按目标方言引用：`postgres`、`sqlite`、`oracle` 使用双引号并双写内部双引号；`mysql`、`mariadb` 使用反引号并双写内部反引号；`sqlserver` 使用方括号并把内部 `]` 写成 `]]`。列名同样按此规则引用。
+- 所有非 NULL 普通值（`KindText`，包括数字、日期和 JSON 文本）都按字符串字面量输出，不读取列类型元数据。`NULL` 输出 `NULL`，行的单元格少于列数时缺失列按 `NULL` 处理。
+- 文本转义规则：
+
+  | 驱动/方言 | 文本字面量规则 |
+  | --- | --- |
+  | `postgres` | 单引号双写；值含反斜杠时改用 `E'...'`，并转义反斜杠和控制字符，不依赖 `standard_conforming_strings`。文本值含 NUL 字节（`0x00`）时报错并说明行号和列名，不输出坏 SQL |
+  | `mysql`、`mariadb` | 单引号双写，反斜杠转义为 `\\`，控制字符转义为 `\n`、`\r`、`\0`、`\Z`、`\t`、`\b` 等 |
+  | `sqlite`、`oracle` | 只把单引号双写 |
+  | `sqlserver` | 单引号双写；值含非 ASCII 字符时加 `N` 前缀 |
+
+- 二进制值（`KindBinary`）按方言输出：`postgres` 为 `'\x<小写十六进制>'::bytea`，`mysql`、`mariadb` 和 `sqlite` 为 `X'<大写十六进制>'`，`sqlserver` 为 `0x<大写十六进制>`，`oracle` 为 `HEXTORAW('<大写十六进制>')`。
+- 结果集中存在重复列名时开始写出前报错，并提示在查询中使用 `AS` 为列起别名。空结果集和无行集不写任何输出。`--output`、`--output -` 和 `--max-rows` 对 `insert` 正常生效，`--no-header` 不能与 `insert` 一起使用，交互模式也不支持 `insert`。
+- 已知限制：
+  - 所有普通值都按文本字符串字面量输出，目标列类型需要能够把字符串转换回原值；例如 `Oracle` 的 `DATE` 文本转换受 `NLS_DATE_FORMAT` 等 NLS 参数影响。
+  - MySQL/MariaDB 在服务器启用 `NO_BACKSLASH_ESCAPES` 时，生成的反斜杠转义可能被按字面处理，导致数据与预期不一致。
+  - PostgreSQL 文本值不能包含 NUL 字节，遇到时会返回错误而不是生成无法执行的 SQL。
 
 ## 实现说明与限制
 
@@ -459,7 +504,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 - MySQL 与 MariaDB 使用 `go-sql-driver/mysql` 文本协议，二进制列按列类型识别。MariaDB 的 `RETURNING` 结果会作为行集输出。
 - SQLite 使用纯 Go 的 `modernc.org/sqlite`。SQL Server 使用微软官方驱动 `microsoft/go-mssqldb`。Oracle 使用 Oracle 官方纯 Go 驱动 `github.com/oracle/go-oracledb/v26`。
 - Oracle 的 DML 自动提交。受“一次只执行一条语句”约束，Oracle 匿名 PL/SQL 块以及 SQL Server 多语句批处理不受支持。Oracle 官方驱动未支持的类型（如 `XMLTYPE`、`ROWID`、`BFILE` 等）不在支持范围内。
-- 非交互模式的 `csv`、`tsv`、`json`、`jsonl` 和 `markdown` 逐行流式输出。终端默认的 `table` 需要收集完整结果计算列宽，超大结果集可用 `--max-rows` 限制行数或改用流式格式。交互模式的全屏查看器按需流式读取，并把已浏览的大结果缓存到临时文件。
+- 非交互模式的 `csv`、`tsv`、`json`、`jsonl`、`markdown` 和 `insert` 逐行流式输出。终端默认的 `table` 需要收集完整结果计算列宽，超大结果集可用 `--max-rows` 限制行数或改用流式格式。交互模式的全屏查看器按需流式读取，并把已浏览的大结果缓存到临时文件。
 
 ## 开发与测试
 

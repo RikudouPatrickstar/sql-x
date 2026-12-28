@@ -312,13 +312,14 @@ func TestHelpAndVersion(t *testing.T) {
 	for _, flagName := range []string{
 		"--execute", "--interactive", "--allow-write", "--param", "--config", "--connection", "--driver", "--host", "--port",
 		"--user", "--password", "--database", "--path", "--tls-mode", "--tls-ca", "--connect-timeout",
-		"--format", "--output", "--no-header", "--max-rows", "--help", "--version", "SQL_X_CONFIG",
+		"--format", "--output", "--no-header", "--max-rows", "--insert-table", "--insert-batch",
+		"--help", "--version", "SQL_X_CONFIG",
 	} {
 		if !strings.Contains(help, flagName) {
 			t.Errorf("帮助文本缺少 %s", flagName)
 		}
 	}
-	for _, want := range []string{"交互模式", `\quit`, `\tables`, "~/.sql-x_history", "不支持 --output", "参数替换", "${NAME}"} {
+	for _, want := range []string{"交互模式", `\quit`, `\tables`, "~/.sql-x_history", "不支持 --output", "参数替换", "${NAME}", "INSERT 输出", "NO_BACKSLASH_ESCAPES"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("帮助文本缺少交互模式说明 %q", want)
 		}

@@ -72,7 +72,7 @@ type Options struct {
 
 // HelpText 返回完整的命令行帮助文本。
 func HelpText() string {
-	return `sql-x 对数据库执行 SQL 或进入交互式会话。终端默认显示表格，导出支持 CSV、TSV、JSON、JSONL 和 Markdown。
+	return `sql-x 对数据库执行 SQL 或进入交互式会话。终端默认显示表格，导出支持 CSV、TSV、JSON、JSONL、Markdown 和 INSERT。
 
 用法：
   sql-x [选项] <SQL_FILE>
@@ -108,6 +108,26 @@ func HelpText() string {
   和 Oracle q'...' 引用内不替换。占位符缺少参数或参数未在 SQL 中使用
   都会报错。参数为文本替换，不会作为数据库绑定参数提交。
 
+INSERT 输出：
+  insert 格式按查询结果生成 INSERT 语句，始终显式写出列清单，每条语句以
+  分号加换行结束。所有非 NULL 文本值都按字符串字面量输出，不读取列类型
+  元数据；NULL 输出 NULL。空结果集和无行集不输出任何内容。结果存在重复
+  列名时会报错并提示在查询中使用 AS 起别名；行的单元格不足时缺失列按
+  NULL 处理。
+  标识符引用：postgres、sqlite、oracle 使用双引号，mysql、mariadb 使用
+  反引号，sqlserver 使用方括号；--insert-table 支持 schema.table 和带
+  引号、反引号或方括号的段，段内可以包含点。
+  文本字面量：postgres 双写单引号，值含反斜杠时改用 E'...' 并转义反斜杠
+  和控制字符；mysql、mariadb 双写单引号并把反斜杠和控制字符转义为
+  \\、\n、\r、\0、\Z、\t 等；sqlite、oracle 只双写单引号；sqlserver
+  双写单引号，含非 ASCII 字符时加 N 前缀。
+  二进制字面量：postgres 为 '\x...'::bytea，mysql、mariadb、sqlite 为
+  X'...'，sqlserver 为 0x...，oracle 为 HEXTORAW('...')。
+  已知限制：所有文本都按字符串字面量输出，数值和日期依赖目标列类型转换。
+  MySQL 服务器启用 NO_BACKSLASH_ESCAPES 时反斜杠转义可能失效；Oracle
+  DATE 的文本转换受 NLS 参数影响；postgres 文本值包含 NUL 字节时会返回
+  错误且不输出该行 SQL。
+
 连接与配置：
   -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找（需配合 --connection）
   -n, --connection <NAME>          使用配置文件中的命名连接（连接必须显式指定）
@@ -124,11 +144,13 @@ func HelpText() string {
 
 输出选项：
   -f, --format <FORMAT>            输出格式：table、csv、tsv、json、jsonl（别名 ndjson）、
-                                   markdown（table 仅终端；未指定时终端默认 table，
-                                   非终端或指定 --output 时默认 csv）
+                                   markdown、insert（table 仅终端；未指定时终端默认
+                                   table，非终端或指定 --output 时默认 csv）
   -o, --output <FILE>              输出文件，使用 - 写入标准输出（交互模式不支持）
       --no-header                  省略 CSV 或 TSV 的表头行
       --max-rows <N>               最多输出 N 行（非交互模式，N 必须为正整数）
+      --insert-table <TABLE>       insert 格式的目标表，支持 schema.table 和带引号段
+      --insert-batch <N>           insert 格式每条语句合并的行数（默认 1，须为正整数）
       --no-pager                   启动时禁用交互模式的内置全屏分页查看器
 
 其他：
@@ -154,6 +176,7 @@ func HelpText() string {
   sql-x -e "SELECT * FROM users WHERE id = ${id}" --driver sqlite --path ./app.db --param id=1
   sql-x --interactive --connection prod
   sql-x update.sql --allow-write --connection prod
+  sql-x -e "SELECT id, name FROM users" --connection prod --format insert --insert-table public.users
   sql-x query.sql --connection prod --host 10.0.0.8 --output result.json --format json
 `
 }
