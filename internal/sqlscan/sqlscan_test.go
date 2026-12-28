@@ -252,6 +252,46 @@ func TestNonASCIIIdentifiersAreNotKeywords(t *testing.T) {
 	}
 }
 
+func TestOracleMultiByteQQuote(t *testing.T) {
+	t.Parallel()
+
+	scanner := newTestScanner(t, DialectOracle)
+
+	for _, sql := range []string{
+		"SELECT q'€x€' AS v FROM t",
+		"SELECT q'€ DELETE; FROM t €' AS v FROM dual",
+		"SELECT q'«x«' AS v FROM dual",
+		"SELECT nq'€x€' AS v FROM dual",
+	} {
+		if err := scanner.CheckReadOnly(sql, ReadOnlyOptions{}); err != nil {
+			t.Errorf("应允许只读语句 %q：%v", sql, err)
+		}
+		if got, err := scanner.Normalize(sql); err != nil || got != sql {
+			t.Errorf("Normalize(%q) = %q, %v", sql, got, err)
+		}
+		if !scanner.IsComplete(sql + ";") {
+			t.Errorf("IsComplete(%q) 应为 true", sql+";")
+		}
+		if scanner.IsComplete(sql) {
+			t.Errorf("缺少分号时 IsComplete(%q) 应为 false", sql)
+		}
+	}
+
+	if err := scanner.CheckReadOnly("SELECT q'€x€' AS v FROM t FOR UPDATE", ReadOnlyOptions{}); err == nil || !strings.Contains(err.Error(), "--allow-write") {
+		t.Fatalf("多字节 q 引用后的 FOR UPDATE 应被拒绝，实际：%v", err)
+	}
+	if scanner.IsComplete("SELECT q'€x;") {
+		t.Fatal("未闭合的多字节 q 引用不应判定输入完整")
+	}
+	// Oracle 只把 [ ] { } ( ) < > 视为成对分隔符，其他字符必须用同一字符闭合。
+	if scanner.IsComplete("SELECT q'«x»' FROM dual;") {
+		t.Fatal("« 和 » 不是 Oracle 成对分隔符，不应判定输入完整")
+	}
+	if got, err := scanner.Normalize("SELECT q'€a;b€' FROM dual;"); err != nil || got != "SELECT q'€a;b€' FROM dual" {
+		t.Fatalf("多字节 q 引用规范化不符合预期：got=%q err=%v", got, err)
+	}
+}
+
 func TestNormalizeRejectsInvalidInput(t *testing.T) {
 	t.Parallel()
 
@@ -773,6 +813,15 @@ func TestDialectLexicalDifferences(t *testing.T) {
 		}
 		if got, err := oracle.Normalize("SELECT q'[a;b]' FROM dual;"); err != nil || got != "SELECT q'[a;b]' FROM dual" {
 			t.Fatalf("Oracle q 引用规范化不符合预期：got=%q err=%v", got, err)
+		}
+		if err := oracle.CheckReadOnly("SELECT q'{DELETE;}' FROM dual", ReadOnlyOptions{}); err != nil {
+			t.Fatalf("Oracle 应识别花括号 q 引用：%v", err)
+		}
+		if err := oracle.CheckReadOnly("SELECT q'(DELETE;)' FROM dual", ReadOnlyOptions{}); err != nil {
+			t.Fatalf("Oracle 应识别圆括号 q 引用：%v", err)
+		}
+		if err := oracle.CheckReadOnly("SELECT q'<DELETE;>' FROM dual", ReadOnlyOptions{}); err != nil {
+			t.Fatalf("Oracle 应识别尖括号 q 引用：%v", err)
 		}
 	})
 }

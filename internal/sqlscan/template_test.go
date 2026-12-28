@@ -146,7 +146,7 @@ func TestSubstituteSkipsCommentsAndSpecialLiterals(t *testing.T) {
 	}
 }
 
-func TestSubstituteSkipsNonASCIIDollarQuote(t *testing.T) {
+func TestSubstituteSkipsNonASCIIDollarAndOracleQQuote(t *testing.T) {
 	t.Parallel()
 
 	postgres := newTestScanner(t, DialectPostgres)
@@ -159,6 +159,18 @@ func TestSubstituteSkipsNonASCIIDollarQuote(t *testing.T) {
 	}
 	if _, err = postgres.Substitute("SELECT $标签$ ${inside} $标签$", map[string]string{"inside": "1"}); err == nil || !strings.Contains(err.Error(), "未在 SQL 中使用") {
 		t.Fatalf("dollar quote 内的占位符不应计为已使用：%v", err)
+	}
+
+	oracle := newTestScanner(t, DialectOracle)
+	got, err = oracle.Substitute("SELECT q'€${inside}€', q'«${alsoInside}«', ${outside} FROM dual", map[string]string{"outside": "1"})
+	if err != nil {
+		t.Fatalf("Substitute() 返回错误：%v", err)
+	}
+	if got != "SELECT q'€${inside}€', q'«${alsoInside}«', 1 FROM dual" {
+		t.Fatalf("Substitute() = %q", got)
+	}
+	if _, err = oracle.Substitute("SELECT q'€${inside}€' FROM dual", map[string]string{"inside": "1"}); err == nil || !strings.Contains(err.Error(), "未在 SQL 中使用") {
+		t.Fatalf("Oracle q 引用内的占位符不应计为已使用：%v", err)
 	}
 }
 

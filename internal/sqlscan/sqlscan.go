@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -1113,33 +1114,56 @@ func (s *Scanner) scanPrefixedLiteral(bytes []byte, start int) (int, bool, bool)
 		}
 		if prefixLen > 0 {
 			quotePos := start + prefixLen
-			if quotePos+1 >= len(bytes) {
+			openPos := quotePos + 1
+			if openPos >= len(bytes) {
 				return len(bytes), false, true
 			}
-			open := bytes[quotePos+1]
-			if isASCIIWhitespace(open) {
+			open, openSize := utf8.DecodeRune(bytes[openPos:])
+			if openSize <= 0 {
+				open, openSize = rune(bytes[openPos]), 1
+			}
+			if unicode.IsSpace(open) {
 				return 0, false, false
 			}
-			closeDelim := open
+			var closeDelim []byte
 			switch open {
 			case '[':
-				closeDelim = ']'
+				closeDelim = []byte{']'}
 			case '{':
-				closeDelim = '}'
+				closeDelim = []byte{'}'}
 			case '(':
-				closeDelim = ')'
+				closeDelim = []byte{')'}
 			case '<':
-				closeDelim = '>'
+				closeDelim = []byte{'>'}
+			default:
+				closeDelim = bytes[openPos : openPos+openSize]
 			}
-			for i := quotePos + 2; i+1 < len(bytes); i++ {
-				if bytes[i] == closeDelim && bytes[i+1] == '\'' {
-					return i + 2, true, true
+			bodyStart := openPos + openSize
+			for i := bodyStart; i+len(closeDelim) < len(bytes); i++ {
+				if !matchBytesAt(bytes, i, closeDelim) {
+					continue
+				}
+				if bytes[i+len(closeDelim)] == '\'' {
+					return i + len(closeDelim) + 1, true, true
 				}
 			}
 			return len(bytes), false, true
 		}
 	}
 	return 0, false, false
+}
+
+// matchBytesAt 判断 bytes[offset:] 是否以 pattern 开头。
+func matchBytesAt(bytes []byte, offset int, pattern []byte) bool {
+	if offset+len(pattern) > len(bytes) {
+		return false
+	}
+	for i := range pattern {
+		if bytes[offset+i] != pattern[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func hasLiteralBoundary(bytes []byte, start int) bool {
