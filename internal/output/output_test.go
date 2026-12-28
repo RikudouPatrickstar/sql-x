@@ -448,6 +448,11 @@ func TestStreamWriterMatchesWriteResult(t *testing.T) {
 			Rows:    [][]db.Value{{db.TextValue("1"), db.TextValue("2"), db.NullValue()}},
 		}},
 		{"零行结果集", &db.Result{Columns: []string{"id", "name"}}},
+		{"带列类型", &db.Result{
+			Columns:     []string{"id", "active", "name"},
+			ColumnTypes: []string{"INTEGER", "BOOLEAN", "TEXT"},
+			Rows:        [][]db.Value{{db.TextValue("1"), db.TextValue("true"), db.TextValue("Alice")}},
+		}},
 	}
 	for _, tt := range results {
 		for _, format := range []Format{FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown, FormatInsert} {

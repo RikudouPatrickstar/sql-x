@@ -4,14 +4,15 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"sql-x/internal/db"
 	"sql-x/internal/sqlscan"
 )
 
-// insertStreamWriter 按行生成 INSERT 语句。所有非 NULL 文本值都按字符串
-// 字面量输出，不读取列类型元数据。
+// insertStreamWriter 按行生成 INSERT 语句。数值列和布尔列按目标方言输出
+// 不带引号的字面量，其余类型或类型未知时按字符串字面量输出。
 type insertStreamWriter struct {
 	w       io.Writer
 	dialect sqlscan.Dialect
@@ -84,7 +85,11 @@ func (w *insertStreamWriter) WriteRow(row []db.Value) error {
 		if i > 0 {
 			tuple.WriteString(", ")
 		}
-		value, err := insertLiteral(w.dialect, rowCell(row, i), column, w.rowNumber)
+		columnType := ""
+		if i < len(w.columnTypes) {
+			columnType = w.columnTypes[i]
+		}
+		value, err := insertLiteral(w.dialect, rowCell(row, i), columnType, column, w.rowNumber)
 		if err != nil {
 			return err
 		}
@@ -285,16 +290,103 @@ func readUnquotedIdentifier(text string, start int) (string, int, error) {
 	return segment, i, nil
 }
 
-func insertLiteral(dialect sqlscan.Dialect, cell db.Value, column string, rowNumber int) (string, error) {
+func insertLiteral(dialect sqlscan.Dialect, cell db.Value, columnType, column string, rowNumber int) (string, error) {
 	switch cell.Kind {
 	case db.KindNull:
 		return "NULL", nil
 	case db.KindBinary:
 		return insertBinaryLiteral(dialect, cell.Bytes)
 	case db.KindText:
+		if literal, ok := insertTypedLiteral(dialect, cell.Text, columnType); ok {
+			return literal, nil
+		}
 		return insertTextLiteral(dialect, cell.Text, column, rowNumber)
 	default:
 		return insertTextLiteral(dialect, cell.Text, column, rowNumber)
+	}
+}
+
+// numericLiteralPattern 匹配 SQL 数值字面量，支持可选正负号、整数、小数和
+// 科学计数法，不接受 NaN、Infinity、空串或空白字符。
+var numericLiteralPattern = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+
+var postgresNumericTypes = map[string]struct{}{
+	"SMALLINT": {}, "INTEGER": {}, "INT": {}, "INT2": {}, "INT4": {}, "INT8": {}, "BIGINT": {},
+	"SERIAL": {}, "BIGSERIAL": {}, "SMALLSERIAL": {}, "SERIAL2": {}, "SERIAL4": {}, "SERIAL8": {},
+	"NUMERIC": {}, "DECIMAL": {}, "REAL": {}, "FLOAT4": {}, "FLOAT8": {}, "DOUBLE PRECISION": {},
+	"MONEY": {},
+}
+
+var mysqlNumericTypes = map[string]struct{}{
+	"TINYINT": {}, "SMALLINT": {}, "MEDIUMINT": {}, "INT": {}, "INTEGER": {}, "BIGINT": {},
+	"DECIMAL": {}, "NUMERIC": {}, "FLOAT": {}, "DOUBLE": {}, "REAL": {},
+}
+
+var sqliteNumericTypes = map[string]struct{}{
+	"INTEGER": {}, "INT": {}, "SMALLINT": {}, "BIGINT": {}, "TINYINT": {}, "MEDIUMINT": {},
+	"REAL": {}, "DOUBLE": {}, "FLOAT": {}, "NUMERIC": {}, "DECIMAL": {},
+}
+
+var sqlServerNumericTypes = map[string]struct{}{
+	"BIGINT": {}, "INT": {}, "SMALLINT": {}, "TINYINT": {}, "DECIMAL": {}, "NUMERIC": {},
+	"MONEY": {}, "SMALLMONEY": {}, "FLOAT": {}, "REAL": {},
+}
+
+var oracleNumericTypes = map[string]struct{}{
+	"NUMBER": {}, "DECIMAL": {}, "FLOAT": {}, "BINARY_FLOAT": {}, "BINARY_DOUBLE": {}, "INTEGER": {},
+}
+
+// insertTypedLiteral 按方言和目标列类型生成数值或布尔字面量。第二个返回值
+// 为 false 时调用方应回退到字符串字面量。
+func insertTypedLiteral(dialect sqlscan.Dialect, value, columnType string) (string, bool) {
+	typeName := strings.ToUpper(strings.TrimSpace(columnType))
+	if typeName == "" {
+		return "", false
+	}
+	switch dialect {
+	case sqlscan.DialectPostgres:
+		if typeName == "BOOL" || typeName == "BOOLEAN" {
+			return booleanLiteral(value, "TRUE", "FALSE")
+		}
+		if _, ok := postgresNumericTypes[typeName]; ok && numericLiteralPattern.MatchString(value) {
+			return value, true
+		}
+	case sqlscan.DialectMySQL, sqlscan.DialectMariaDB:
+		if typeName == "BOOL" || typeName == "BOOLEAN" {
+			return booleanLiteral(value, "TRUE", "FALSE")
+		}
+		if _, ok := mysqlNumericTypes[typeName]; ok && numericLiteralPattern.MatchString(value) {
+			return value, true
+		}
+	case sqlscan.DialectSQLite:
+		if _, ok := sqliteNumericTypes[typeName]; ok && numericLiteralPattern.MatchString(value) {
+			return value, true
+		}
+	case sqlscan.DialectSQLServer:
+		if typeName == "BIT" {
+			return booleanLiteral(value, "1", "0")
+		}
+		if _, ok := sqlServerNumericTypes[typeName]; ok && numericLiteralPattern.MatchString(value) {
+			return value, true
+		}
+	case sqlscan.DialectOracle:
+		if _, ok := oracleNumericTypes[typeName]; ok && numericLiteralPattern.MatchString(value) {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+// booleanLiteral 把驱动返回的布尔文本转换为目标方言的布尔字面量，无法识别
+// 时返回 false。
+func booleanLiteral(value, trueLiteral, falseLiteral string) (string, bool) {
+	switch value {
+	case "true", "TRUE", "t", "1":
+		return trueLiteral, true
+	case "false", "FALSE", "f", "0":
+		return falseLiteral, true
+	default:
+		return "", false
 	}
 }
 

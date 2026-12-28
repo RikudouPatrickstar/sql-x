@@ -145,7 +145,7 @@ func TestInsertNullAndBinaryLiterals(t *testing.T) {
 		sqlscan.DialectOracle:    `HEXTORAW('DEADBEEF')`,
 	}
 	for dialect, want := range binaryCases {
-		got, err := insertLiteral(dialect, db.BinaryValue(data), "data", 1)
+		got, err := insertLiteral(dialect, db.BinaryValue(data), "", "data", 1)
 		if err != nil {
 			t.Errorf("(%s) 二进制格式化失败：%v", dialect, err)
 			continue
@@ -159,7 +159,7 @@ func TestInsertNullAndBinaryLiterals(t *testing.T) {
 		sqlscan.DialectPostgres, sqlscan.DialectMySQL, sqlscan.DialectMariaDB,
 		sqlscan.DialectSQLite, sqlscan.DialectSQLServer, sqlscan.DialectOracle,
 	} {
-		got, err := insertLiteral(dialect, db.NullValue(), "col", 1)
+		got, err := insertLiteral(dialect, db.NullValue(), "", "col", 1)
 		if err != nil || got != "NULL" {
 			t.Errorf("(%s) NULL 字面量 = %q err=%v，期望 NULL", dialect, got, err)
 		}
@@ -311,8 +311,211 @@ func TestInsertStreamWriterErrors(t *testing.T) {
 	if err := writer.End(); err != nil {
 		t.Fatal(err)
 	}
-	want := "INSERT INTO \"public\".\"users\" (\"id\", \"name\") VALUES ('1', 'a'), ('2', NULL);\n"
+	want := "INSERT INTO \"public\".\"users\" (\"id\", \"name\") VALUES (1, 'a'), (2, NULL);\n"
 	if out.String() != want {
 		t.Fatalf("流式 INSERT 输出不符合预期：%q，期望 %q", out.String(), want)
+	}
+}
+
+func TestInsertNumericColumnTypesAndFallback(t *testing.T) {
+	t.Parallel()
+
+	numericTypes := map[sqlscan.Dialect][]string{
+		sqlscan.DialectPostgres: {
+			"SMALLINT", "INTEGER", "INT", "INT2", "INT4", "INT8", "BIGINT",
+			"SERIAL", "BIGSERIAL", "SMALLSERIAL", "SERIAL2", "SERIAL4", "SERIAL8",
+			"NUMERIC", "DECIMAL", "REAL", "FLOAT4", "FLOAT8", "DOUBLE PRECISION", "MONEY",
+		},
+		sqlscan.DialectMySQL: {
+			"TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT",
+			"DECIMAL", "NUMERIC", "FLOAT", "DOUBLE", "REAL",
+		},
+		sqlscan.DialectMariaDB: {
+			"TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT",
+			"DECIMAL", "NUMERIC", "FLOAT", "DOUBLE", "REAL",
+		},
+		sqlscan.DialectSQLite: {
+			"INTEGER", "INT", "SMALLINT", "BIGINT", "TINYINT", "MEDIUMINT",
+			"REAL", "DOUBLE", "FLOAT", "NUMERIC", "DECIMAL",
+		},
+		sqlscan.DialectSQLServer: {
+			"BIGINT", "INT", "SMALLINT", "TINYINT", "DECIMAL", "NUMERIC",
+			"MONEY", "SMALLMONEY", "FLOAT", "REAL",
+		},
+		sqlscan.DialectOracle: {
+			"NUMBER", "DECIMAL", "FLOAT", "BINARY_FLOAT", "BINARY_DOUBLE", "INTEGER",
+		},
+	}
+	numericValues := []string{"0", "42", "-17", "+8", "3.14", "-0.5", ".5", "1.", "1e3", "-2.5E-4"}
+	for dialect, types := range numericTypes {
+		for _, typeName := range types {
+			for _, value := range numericValues {
+				got, err := insertLiteral(dialect, db.TextValue(value), typeName, "n", 1)
+				if err != nil {
+					t.Fatalf("(%s, %s) 格式化 %q 失败：%v", dialect, typeName, value, err)
+				}
+				if got != value {
+					t.Errorf("(%s, %s) %q 应输出无引号数值，实际 %q", dialect, typeName, value, got)
+				}
+			}
+		}
+	}
+
+	invalidNumericValues := []string{"", " ", " 1", "1 ", "1.2.3", "12abc", "NaN", "nan", "Infinity", "Inf", "+Inf"}
+	for _, value := range invalidNumericValues {
+		got, err := insertLiteral(sqlscan.DialectPostgres, db.TextValue(value), "NUMERIC", "n", 1)
+		if err != nil {
+			t.Fatalf("格式化非数值文本 %q 失败：%v", value, err)
+		}
+		want := "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		if got != want {
+			t.Errorf("数值列中的非数值文本 %q 应回退为字符串字面量 %q，实际 %q", value, want, got)
+		}
+	}
+
+	// 非数值类型即使内容是数字也保持字符串字面量。
+	for _, typeName := range []string{"TEXT", "VARCHAR", "DATE", "TIMESTAMP", "UUID", "JSON"} {
+		got, err := insertLiteral(sqlscan.DialectPostgres, db.TextValue("123"), typeName, "n", 1)
+		if err != nil {
+			t.Fatalf("格式化非数值类型失败：%v", err)
+		}
+		if got != "'123'" {
+			t.Errorf("类型 %s 应回退为字符串字面量，实际 %q", typeName, got)
+		}
+	}
+}
+
+func TestInsertBooleanColumnTypesAndFallback(t *testing.T) {
+	t.Parallel()
+
+	truthy := []string{"true", "TRUE", "t", "1"}
+	falsy := []string{"false", "FALSE", "f", "0"}
+
+	for _, dialect := range []sqlscan.Dialect{sqlscan.DialectPostgres, sqlscan.DialectMySQL, sqlscan.DialectMariaDB} {
+		for _, typeName := range []string{"BOOL", "BOOLEAN"} {
+			for _, value := range truthy {
+				got, err := insertLiteral(dialect, db.TextValue(value), typeName, "b", 1)
+				if err != nil || got != "TRUE" {
+					t.Errorf("(%s, %s) %q = %q err=%v，期望 TRUE", dialect, typeName, value, got, err)
+				}
+			}
+			for _, value := range falsy {
+				got, err := insertLiteral(dialect, db.TextValue(value), typeName, "b", 1)
+				if err != nil || got != "FALSE" {
+					t.Errorf("(%s, %s) %q = %q err=%v，期望 FALSE", dialect, typeName, value, got, err)
+				}
+			}
+		}
+	}
+
+	for _, value := range truthy {
+		got, err := insertLiteral(sqlscan.DialectSQLServer, db.TextValue(value), "BIT", "b", 1)
+		if err != nil || got != "1" {
+			t.Errorf("sqlserver BIT %q = %q err=%v，期望 1", value, got, err)
+		}
+	}
+	for _, value := range falsy {
+		got, err := insertLiteral(sqlscan.DialectSQLServer, db.TextValue(value), "BIT", "b", 1)
+		if err != nil || got != "0" {
+			t.Errorf("sqlserver BIT %q = %q err=%v，期望 0", value, got, err)
+		}
+	}
+
+	// 无法识别的布尔文本回退为字符串字面量。
+	for _, tt := range []struct {
+		dialect  sqlscan.Dialect
+		typeName string
+	}{
+		{sqlscan.DialectPostgres, "BOOLEAN"},
+		{sqlscan.DialectMySQL, "BOOLEAN"},
+		{sqlscan.DialectMariaDB, "BOOL"},
+		{sqlscan.DialectSQLServer, "BIT"},
+	} {
+		got, err := insertLiteral(tt.dialect, db.TextValue("yes"), tt.typeName, "b", 1)
+		if err != nil || got != "'yes'" {
+			t.Errorf("(%s, %s) 无法识别布尔值应回退为字符串，实际 %q err=%v", tt.dialect, tt.typeName, got, err)
+		}
+	}
+
+	// SQLite 和 Oracle 暂不按布尔类型处理。
+	for _, tt := range []struct {
+		dialect  sqlscan.Dialect
+		typeName string
+	}{
+		{sqlscan.DialectSQLite, "BOOLEAN"},
+		{sqlscan.DialectSQLite, "BIT"},
+		{sqlscan.DialectOracle, "BOOLEAN"},
+		{sqlscan.DialectOracle, "BOOL"},
+	} {
+		got, err := insertLiteral(tt.dialect, db.TextValue("true"), tt.typeName, "b", 1)
+		if err != nil || got != "'true'" {
+			t.Errorf("(%s, %s) 应回退为字符串字面量，实际 %q err=%v", tt.dialect, tt.typeName, got, err)
+		}
+	}
+}
+
+func TestInsertUnknownAndExpressionTypeFallback(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name       string
+		dialect    sqlscan.Dialect
+		columnType string
+		value      string
+	}{
+		{"空类型数值回退", sqlscan.DialectPostgres, "", "123"},
+		{"表达式列数值回退", sqlscan.DialectSQLite, "", "1.5"},
+		{"未知类型数值回退", sqlscan.DialectMySQL, "CUSTOM_TYPE", "42"},
+		{"文本列数字回退", sqlscan.DialectSQLite, "TEXT", "7"},
+		{"通用方言不识别类型", sqlscan.DialectGeneric, "INTEGER", "9"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := insertLiteral(tt.dialect, db.TextValue(tt.value), tt.columnType, "c", 1)
+			if err != nil {
+				t.Fatalf("格式化失败：%v", err)
+			}
+			if !strings.HasPrefix(got, "'") || !strings.HasSuffix(got, "'") {
+				t.Fatalf("类型未知或非数值时应保留字符串字面量，实际 %q", got)
+			}
+		})
+	}
+}
+
+func TestInsertResultColumnTypesUsedByWriteResult(t *testing.T) {
+	t.Parallel()
+
+	result := &db.Result{
+		Columns:     []string{"id", "name", "active", "price", "expr"},
+		ColumnTypes: []string{"INTEGER", "TEXT", "BOOLEAN", "REAL", ""},
+		Rows: [][]db.Value{{
+			db.TextValue("42"),
+			db.TextValue("Alice"),
+			db.TextValue("t"),
+			db.TextValue("3.5"),
+			db.TextValue("7"),
+		}},
+	}
+	got, err := renderInsert(t, result, sqlscan.DialectPostgres, "public.users", 1)
+	if err != nil {
+		t.Fatalf("生成 INSERT 失败：%v", err)
+	}
+	want := "INSERT INTO \"public\".\"users\" (\"id\", \"name\", \"active\", \"price\", \"expr\") VALUES (42, 'Alice', TRUE, 3.5, '7');\n"
+	if got != want {
+		t.Fatalf("按列类型生成的 INSERT 不符合预期。\n实际：%q\n期望：%q", got, want)
+	}
+
+	// 列类型数量少于列数时，缺失类型按未知处理。
+	shortTypes := &db.Result{
+		Columns:     []string{"id", "note"},
+		ColumnTypes: []string{"INTEGER"},
+		Rows:        [][]db.Value{{db.TextValue("1"), db.TextValue("2")}},
+	}
+	got, err = renderInsert(t, shortTypes, sqlscan.DialectSQLite, "t", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = "INSERT INTO \"t\" (\"id\", \"note\") VALUES (1, '2');\n"
+	if got != want {
+		t.Fatalf("列类型少于列数时应只使用已知类型：实际 %q，期望 %q", got, want)
 	}
 }

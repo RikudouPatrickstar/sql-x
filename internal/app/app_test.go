@@ -399,22 +399,22 @@ func TestSQLiteInsertEndToEnd(t *testing.T) {
 	base := []string{"--driver", "sqlite", "--path", dbPath}
 
 	if got := runTest(t, append([]string{
-		"-e", "CREATE TABLE source_users (id INTEGER, name TEXT, note TEXT, data BLOB)",
+		"-e", "CREATE TABLE source_users (id INTEGER, name TEXT, note TEXT, price REAL, data BLOB)",
 		"--allow-write",
 	}, base...), "", nil, nil); got.code != ExitSuccess {
 		t.Fatalf("创建源表失败：%+v", got)
 	}
 	if got := runTest(t, append([]string{
-		"-e", `INSERT INTO source_users (id, name, note, data) VALUES
-			(1, 'Alice', 'O''Brien', x'deadbeef'),
-			(2, '张三', 'line1' || char(10) || 'line2', NULL),
-			(3, 'back\slash', NULL, x'00ff')`,
+		"-e", `INSERT INTO source_users (id, name, note, price, data) VALUES
+			(1, 'Alice', 'O''Brien', 12.5, x'deadbeef'),
+			(2, '张三', 'line1' || char(10) || 'line2', 0.25, NULL),
+			(3, 'back\slash', NULL, NULL, x'00ff')`,
 		"--allow-write",
 	}, base...), "", nil, nil); got.code != ExitSuccess {
 		t.Fatalf("写入源表失败：%+v", got)
 	}
 	if got := runTest(t, append([]string{
-		"-e", "CREATE TABLE target_users (id INTEGER, name TEXT, note TEXT, data BLOB)",
+		"-e", "CREATE TABLE target_users (id INTEGER, name TEXT, note TEXT, price REAL, data BLOB)",
 		"--allow-write",
 	}, base...), "", nil, nil); got.code != ExitSuccess {
 		t.Fatalf("创建目标表失败：%+v", got)
@@ -422,7 +422,7 @@ func TestSQLiteInsertEndToEnd(t *testing.T) {
 
 	outPath := filepath.Join(dir, "export.sql")
 	exported := runTest(t, append([]string{
-		"-e", "SELECT id, name, note, data FROM source_users ORDER BY id",
+		"-e", "SELECT id, name, note, price, data FROM source_users ORDER BY id",
 		"--format", "insert", "--insert-table", "target_users", "--insert-batch", "2",
 		"--output", outPath,
 	}, base...), "", nil, nil)
@@ -437,8 +437,8 @@ func TestSQLiteInsertEndToEnd(t *testing.T) {
 	if strings.Count(content, `INSERT INTO "target_users"`) != 2 || !strings.HasSuffix(content, ";\n") {
 		t.Fatalf("导出的 INSERT 语句不符合预期：\n%s", content)
 	}
-	if !strings.Contains(content, "('1', 'Alice', 'O''Brien', X'DEADBEEF')") {
-		t.Fatalf("导出的文本或二进制字面量不符合预期：\n%s", content)
+	if !strings.Contains(content, "(1, 'Alice', 'O''Brien', 12.5, X'DEADBEEF')") {
+		t.Fatalf("导出的数值、文本或二进制字面量不符合预期：\n%s", content)
 	}
 
 	connector, err := modernsqlite.NewConnector(dbPath)
@@ -453,18 +453,18 @@ func TestSQLiteInsertEndToEnd(t *testing.T) {
 
 	query := func(table string) [][]string {
 		rows, err := database.QueryContext(context.Background(),
-			"SELECT CAST(id AS TEXT), COALESCE(name, '<NULL>'), COALESCE(note, '<NULL>'), COALESCE(hex(data), '<NULL>') FROM "+table+" ORDER BY id")
+			"SELECT CAST(id AS TEXT), COALESCE(name, '<NULL>'), COALESCE(note, '<NULL>'), COALESCE(CAST(price AS TEXT), '<NULL>'), COALESCE(hex(data), '<NULL>') FROM "+table+" ORDER BY id")
 		if err != nil {
 			t.Fatalf("查询 %s 失败：%v", table, err)
 		}
 		defer rows.Close()
 		var result [][]string
 		for rows.Next() {
-			var id, name, note, data string
-			if err := rows.Scan(&id, &name, &note, &data); err != nil {
+			var id, name, note, price, data string
+			if err := rows.Scan(&id, &name, &note, &price, &data); err != nil {
 				t.Fatalf("读取 %s 失败：%v", table, err)
 			}
-			result = append(result, []string{id, name, note, data})
+			result = append(result, []string{id, name, note, price, data})
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatalf("遍历 %s 失败：%v", table, err)
@@ -486,7 +486,7 @@ func TestSQLiteInsertEndToEnd(t *testing.T) {
 		"--format", "insert", "--insert-table", "target_users",
 		"--output", "-", "--max-rows", "2", "--insert-batch", "2",
 	}, base...), "", nil, nil)
-	wantLimited := "INSERT INTO \"target_users\" (\"id\", \"name\") VALUES ('1', 'Alice'), ('2', '张三');\n"
+	wantLimited := "INSERT INTO \"target_users\" (\"id\", \"name\") VALUES (1, 'Alice'), (2, '张三');\n"
 	if limited.code != ExitSuccess || limited.stdout != wantLimited ||
 		limited.stderr != "返回前 2 行（已达到 --max-rows 上限）\n" {
 		t.Fatalf("insert 的 --output - 或 --max-rows 输出不符合预期：%+v", limited)
@@ -498,6 +498,33 @@ func TestSQLiteInsertEndToEnd(t *testing.T) {
 	}, base...), "", nil, nil)
 	if empty.code != ExitSuccess || empty.stdout != "" || empty.stderr != "返回 0 行\n" {
 		t.Fatalf("insert 空结果集不应输出内容：%+v", empty)
+	}
+}
+
+func TestRunCursorOutputInsertUsesColumnTypes(t *testing.T) {
+	t.Parallel()
+
+	cursor := &fakeCursor{
+		columns:     []string{"id", "name", "active"},
+		columnTypes: []string{"INTEGER", "TEXT", "BOOLEAN"},
+		rows: [][]db.Value{
+			{db.TextValue("1"), db.TextValue("Alice"), db.TextValue("t")},
+			{db.TextValue("2"), db.TextValue("Bob"), db.TextValue("f")},
+		},
+	}
+	var stdout bytes.Buffer
+	rows, truncated, dbErr, writeErr := runCursorOutput(cursor, output.Plan{
+		Format:      output.FormatInsert,
+		Dialect:     "postgres",
+		InsertTable: "users",
+		InsertBatch: 2,
+	}, 0, false, &stdout)
+	if dbErr != nil || writeErr != nil || rows != 2 || truncated {
+		t.Fatalf("流式 INSERT 输出失败：rows=%d truncated=%v dbErr=%v writeErr=%v", rows, truncated, dbErr, writeErr)
+	}
+	want := "INSERT INTO \"users\" (\"id\", \"name\", \"active\") VALUES (1, 'Alice', TRUE), (2, 'Bob', FALSE);\n"
+	if stdout.String() != want {
+		t.Fatalf("流式 INSERT 未按列类型输出：实际 %q，期望 %q", stdout.String(), want)
 	}
 }
 
