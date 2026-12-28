@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/ergochat/readline"
@@ -23,6 +24,9 @@ func (s *Session) defaultReader() (lineReader, error) {
 		return &bufioReader{reader: bufio.NewReader(s.stdin)}, nil
 	}
 
+	// readline 以 0666 打开历史文件并在重写时用 0666 临时文件替换，这里在创建
+	// 实例前后都收紧权限，确保新文件为 0600 且已有宽松权限文件被收紧。
+	secureHistoryFile(s.historyFile)
 	instance, err := readline.NewFromConfig(&readline.Config{
 		Prompt:          s.prompt,
 		HistoryFile:     s.historyFile,
@@ -37,12 +41,33 @@ func (s *Session) defaultReader() (lineReader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("初始化交互式输入失败：%w", err)
 	}
-	return &readlineReader{instance: instance}, nil
+	secureHistoryFile(s.historyFile)
+	return &readlineReader{instance: instance, historyFile: s.historyFile}, nil
+}
+
+// secureHistoryFile 尽力把历史文件权限收紧为 0600。文件不存在时先以 0600
+// 预创建，已有文件直接 chmod；路径不可用或无权限时忽略错误，避免历史记录
+// 问题导致交互会话无法启动。
+func secureHistoryFile(path string) {
+	if path == "" {
+		return
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err == nil {
+		_ = file.Chmod(0o600)
+		_ = file.Close()
+		return
+	}
+	info, statErr := os.Stat(path)
+	if statErr == nil && info.Mode().IsRegular() {
+		_ = os.Chmod(path, 0o600)
+	}
 }
 
 // readlineReader 使用 ergochat/readline 提供终端行编辑和历史记录。
 type readlineReader struct {
-	instance *readline.Instance
+	instance    *readline.Instance
+	historyFile string
 }
 
 func (r *readlineReader) ReadLine(prompt string) (string, error) {
@@ -55,7 +80,9 @@ func (r *readlineReader) ReadLine(prompt string) (string, error) {
 }
 
 func (r *readlineReader) Close() error {
-	return r.instance.Close()
+	err := r.instance.Close()
+	secureHistoryFile(r.historyFile)
+	return err
 }
 
 // bufioReader 用于非终端输入（例如通过管道或测试注入的字符串读取器），

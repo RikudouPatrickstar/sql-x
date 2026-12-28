@@ -96,7 +96,7 @@ func HelpText() string {
   ↑/↓、PgUp/PgDn、Home/End、G 读完全部、←/→ 按列滚动，q/Esc/Ctrl+C 退出。
   退出后不保留全屏画面。已读完且能在当前终端内完整显示的小结果直接按表格输出。
   可使用 --no-pager 或在会话中用 \\pager auto|on|off 切换分页。
-  终端下支持行编辑和历史记录，默认历史文件为 ~/.sql-x_history。
+  终端下支持行编辑和历史记录，默认历史文件为 ~/.sql-x_history，权限为 0600。
 
 执行选项：
       --allow-write                允许执行写操作并跳过只读检查（默认只读）
