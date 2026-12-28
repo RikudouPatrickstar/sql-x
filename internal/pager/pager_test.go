@@ -2,6 +2,7 @@ package pager
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -14,11 +15,12 @@ import (
 )
 
 type sliceSource struct {
-	columns []string
-	rows    [][]db.Value
-	index   int
-	mu      sync.Mutex
-	closed  bool
+	columns     []string
+	columnTypes []string
+	rows        [][]db.Value
+	index       int
+	mu          sync.Mutex
+	closed      bool
 }
 
 func newSliceSource(columns []string, rows [][]db.Value) *sliceSource {
@@ -27,6 +29,10 @@ func newSliceSource(columns []string, rows [][]db.Value) *sliceSource {
 
 func (s *sliceSource) Columns() []string {
 	return s.columns
+}
+
+func (s *sliceSource) ColumnTypes() []string {
+	return s.columnTypes
 }
 
 func (s *sliceSource) Next() ([]db.Value, bool, error) {
@@ -392,6 +398,150 @@ func TestRunSmallResultReturnsDirectWithoutFullScreen(t *testing.T) {
 	}
 	if !source.isClosed() {
 		t.Fatal("直接输出后应关闭数据源")
+	}
+}
+
+type failingInitScreen struct {
+	tcell.Screen
+	err error
+}
+
+func (s *failingInitScreen) Init() error {
+	return s.err
+}
+
+type errorAfterSource struct {
+	columns []string
+	rows    [][]db.Value
+	index   int
+	err     error
+	mu      sync.Mutex
+	closed  bool
+}
+
+func (s *errorAfterSource) Columns() []string { return s.columns }
+
+func (s *errorAfterSource) Next() ([]db.Value, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.index >= len(s.rows) {
+		return nil, false, s.err
+	}
+	row := s.rows[s.index]
+	s.index++
+	return row, true, nil
+}
+
+func (s *errorAfterSource) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	return nil
+}
+
+func (s *errorAfterSource) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func TestRunScreenInitFailureFallbackKeepsAllRows(t *testing.T) {
+	t.Parallel()
+
+	rows := make([][]db.Value, 200)
+	for i := range rows {
+		rows[i] = []db.Value{db.TextValue(string(rune('0' + i%10))), db.TextValue("row")}
+	}
+	source := newSliceSource([]string{"id", "name"}, rows)
+	source.columnTypes = []string{"INTEGER", "TEXT"}
+
+	outcome, err := Run(Config{
+		Source: source,
+		newScreen: func() (tcell.Screen, error) {
+			return nil, errors.New("无法创建屏幕")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "初始化全屏查看器失败") {
+		t.Fatalf("屏幕创建失败应返回初始化错误：%v", err)
+	}
+	if outcome.Fallback == nil {
+		t.Fatal("屏幕初始化失败应返回回退结果")
+	}
+	if len(outcome.Fallback.Rows) != 200 || outcome.Loaded != 200 || !outcome.Completed || outcome.Error != nil {
+		t.Fatalf("回退结果应包含全部 200 行：%+v", outcome)
+	}
+	if got := strings.Join(outcome.Fallback.Columns, ","); got != "id,name" {
+		t.Fatalf("回退列 = %q", got)
+	}
+	if got := strings.Join(outcome.Fallback.ColumnTypes, ","); got != "INTEGER,TEXT" {
+		t.Fatalf("回退列类型 = %q", got)
+	}
+	if outcome.Fallback.Rows[199][1].Text != "row" {
+		t.Fatalf("回退结果缺少最后一行：%+v", outcome.Fallback.Rows[199])
+	}
+	if !source.isClosed() {
+		t.Fatal("回退后应关闭数据源")
+	}
+}
+
+func TestRunScreenInitFailureAfterScreenCreationKeepsAllRows(t *testing.T) {
+	t.Parallel()
+
+	rows := make([][]db.Value, 150)
+	for i := range rows {
+		rows[i] = []db.Value{db.TextValue("v")}
+	}
+	source := newSliceSource([]string{"c"}, rows)
+	outcome, err := Run(Config{
+		Source: source,
+		newScreen: func() (tcell.Screen, error) {
+			return &failingInitScreen{
+				Screen: tcell.NewSimulationScreen("UTF-8"),
+				err:    errors.New("终端不可用"),
+			}, nil
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "初始化全屏查看器失败") {
+		t.Fatalf("屏幕初始化失败应返回错误：%v", err)
+	}
+	if outcome.Fallback == nil || len(outcome.Fallback.Rows) != 150 || !outcome.Completed {
+		t.Fatalf("屏幕 Init 失败后回退结果不完整：%+v", outcome)
+	}
+	if !source.isClosed() {
+		t.Fatal("屏幕 Init 失败后应关闭数据源")
+	}
+}
+
+func TestRunScreenInitFailurePreservesSampleReadError(t *testing.T) {
+	t.Parallel()
+
+	sampleErr := errors.New("读取采样行失败")
+	source := &errorAfterSource{
+		columns: []string{"id"},
+		rows: [][]db.Value{
+			{db.TextValue("1")},
+			{db.TextValue("2")},
+			{db.TextValue("3")},
+		},
+		err: sampleErr,
+	}
+	outcome, err := Run(Config{
+		Source: source,
+		newScreen: func() (tcell.Screen, error) {
+			return nil, errors.New("无法创建屏幕")
+		},
+	})
+	if err == nil {
+		t.Fatal("屏幕初始化失败应返回错误")
+	}
+	if outcome.Fallback == nil || len(outcome.Fallback.Rows) != 3 || outcome.Loaded != 3 {
+		t.Fatalf("采样错误前的行应保留：%+v", outcome)
+	}
+	if outcome.Completed || !errors.Is(outcome.Error, sampleErr) {
+		t.Fatalf("采样读取错误应保持原语义：%+v", outcome)
+	}
+	if !source.isClosed() {
+		t.Fatal("回退后应关闭数据源")
 	}
 }
 

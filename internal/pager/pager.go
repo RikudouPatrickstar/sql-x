@@ -41,6 +41,7 @@ type Config struct {
 	memoryRowLimit int
 	onReady        func()
 	onFrame        func()
+	newScreen      func() (tcell.Screen, error)
 }
 
 // Outcome 描述查看器退出时的状态。
@@ -56,6 +57,9 @@ type Outcome struct {
 	// Direct 非空表示结果已完整读完且能在终端内完整显示，未进入全屏查看器，
 	// 调用方应按普通表格直接写出该结果。
 	Direct *db.Result
+	// Fallback 非空表示全屏屏幕初始化失败，Run 已把采样行和游标剩余行合并为
+	// 完整结果并关闭数据源，调用方应回退到普通表格输出该结果。
+	Fallback *db.Result
 }
 
 type sampleResult struct {
@@ -100,12 +104,16 @@ func Run(cfg Config) (Outcome, error) {
 	screen := cfg.Screen
 	if screen == nil {
 		var err error
-		screen, err = tcell.NewScreen()
+		if cfg.newScreen != nil {
+			screen, err = cfg.newScreen()
+		} else {
+			screen, err = tcell.NewScreen()
+		}
 		if err != nil {
-			return Outcome{}, fmt.Errorf("初始化全屏查看器失败：%w", err)
+			return fallbackAfterInitFailure(cfg, sample, columns, fmt.Errorf("初始化全屏查看器失败：%w", err))
 		}
 		if err := screen.Init(); err != nil {
-			return Outcome{}, fmt.Errorf("初始化全屏查看器失败：%w", err)
+			return fallbackAfterInitFailure(cfg, sample, columns, fmt.Errorf("初始化全屏查看器失败：%w", err))
 		}
 	}
 	defer screen.Fini()
@@ -181,6 +189,53 @@ func Run(cfg Config) (Outcome, error) {
 		viewer.store.Close()
 	}
 	return outcome, nil
+}
+
+// fallbackAfterInitFailure 在全屏屏幕初始化失败时收集已采样行和游标剩余行，
+// 组成完整结果返回给调用方普通输出，并确保数据源被读完和关闭。
+func fallbackAfterInitFailure(cfg Config, sample sampleResult, columns []string, initErr error) (Outcome, error) {
+	result := &db.Result{
+		Columns:     columns,
+		ColumnTypes: sourceColumnTypes(cfg.Source),
+		Rows:        append([][]db.Value(nil), sample.rows...),
+	}
+	completed := sample.done && sample.err == nil
+	readErr := sample.err
+	if !sample.done {
+		for {
+			row, ok, err := cfg.Source.Next()
+			if err != nil {
+				readErr = err
+				break
+			}
+			if !ok {
+				completed = true
+				break
+			}
+			result.Rows = append(result.Rows, row)
+		}
+	}
+	cancelAndClose(cfg)
+	return Outcome{
+		Loaded:    len(result.Rows),
+		Completed: completed,
+		Error:     readErr,
+		Fallback:  result,
+	}, initErr
+}
+
+// sourceColumnTypes 返回数据源提供的列类型元数据。RowSource 不强制要求列类型，
+// 游标等实现额外提供 ColumnTypes() 时按原样复制，保持与列对齐。
+func sourceColumnTypes(source RowSource) []string {
+	provider, ok := source.(interface{ ColumnTypes() []string })
+	if !ok {
+		return nil
+	}
+	types := provider.ColumnTypes()
+	if len(types) == 0 {
+		return nil
+	}
+	return append([]string(nil), types...)
 }
 
 // cancelAndClose 在未进入全屏查看器或提前返回时释放查询和数据源。

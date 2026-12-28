@@ -248,15 +248,15 @@ func (s *interactiveSession) executePagedStatement(stmtCtx context.Context, sqlT
 		Cancel:  cancelQuery,
 	})
 	if runErr != nil {
-		// 初始化终端失败时游标尚未被读取，回退到原来的完整输出路径。
-		result, drainErr := db.DrainCursor(cursor)
-		if drainErr != nil {
-			return drainErr
+		// 屏幕初始化失败时 pager 已把采样行和游标剩余行合并为完整结果。
+		if outcome.Fallback == nil {
+			return runErr
 		}
-		if writeErr := writeResult(result, interactivePlan(), s.stdout, s.stderr); writeErr != nil {
+		if writeErr := writeResult(outcome.Fallback, interactivePlan(), s.stdout, s.stderr); writeErr != nil {
 			fmt.Fprintf(s.stderr, "错误：%v\n", writeErr)
+			return nil
 		}
-		return nil
+		return outcome.Error
 	}
 	if outcome.Interrupted {
 		return stmtCtx.Err()
