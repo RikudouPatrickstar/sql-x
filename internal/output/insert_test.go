@@ -296,7 +296,7 @@ func TestInsertStreamWriterErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Begin([]string{"id", "name"}); err != nil {
+	if err := writer.Begin([]string{"id", "name"}, []string{"INTEGER", "TEXT"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.WriteRow([]db.Value{db.TextValue("1"), db.TextValue("a")}); err != nil {

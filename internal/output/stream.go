@@ -11,10 +11,10 @@ import (
 )
 
 // StreamWriter 按行写出查询结果，避免把整个结果集保存在内存中。
-// Begin 接收列名，WriteRow 每次写入一行，End 完成格式收尾。
-// 没有行集的语句不会调用这些方法。
+// Begin 接收列名和与列名对齐的大写数据库类型名，WriteRow 每次写入一行，
+// End 完成格式收尾。没有行集的语句不会调用这些方法。
 type StreamWriter interface {
-	Begin(columns []string) error
+	Begin(columns []string, columnTypes []string) error
 	WriteRow(row []db.Value) error
 	End() error
 }
@@ -65,7 +65,7 @@ func newDelimitedStreamWriter(w io.Writer, plan Plan, delimiter rune) *delimited
 	return &delimitedStreamWriter{writer: writer, includeHeader: plan.IncludeHeader}
 }
 
-func (w *delimitedStreamWriter) Begin(columns []string) error {
+func (w *delimitedStreamWriter) Begin(columns []string, _ []string) error {
 	w.record = make([]string, len(columns))
 	if !w.includeHeader {
 		return nil
@@ -100,7 +100,7 @@ type jsonStreamWriter struct {
 	buf     []byte
 }
 
-func (w *jsonStreamWriter) Begin(columns []string) error {
+func (w *jsonStreamWriter) Begin(columns []string, _ []string) error {
 	w.columns = uniqueColumnNames(columns)
 	w.first = true
 	_, err := io.WriteString(w.w, "[")
@@ -129,7 +129,7 @@ type jsonlStreamWriter struct {
 	buf     []byte
 }
 
-func (w *jsonlStreamWriter) Begin(columns []string) error {
+func (w *jsonlStreamWriter) Begin(columns []string, _ []string) error {
 	w.columns = uniqueColumnNames(columns)
 	return nil
 }
@@ -153,7 +153,7 @@ type markdownStreamWriter struct {
 	builder strings.Builder
 }
 
-func (w *markdownStreamWriter) Begin(columns []string) error {
+func (w *markdownStreamWriter) Begin(columns []string, _ []string) error {
 	w.columns = len(columns)
 	w.cells = make([]string, len(columns))
 	headers := make([]string, len(columns))

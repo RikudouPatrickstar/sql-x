@@ -479,7 +479,7 @@ func TestStreamWriterMatchesWriteResult(t *testing.T) {
 						if !tt.result.HasRowSet() {
 							return nil
 						}
-						if err := writer.Begin(tt.result.Columns); err != nil {
+						if err := writer.Begin(tt.result.Columns, tt.result.ColumnTypes); err != nil {
 							return err
 						}
 						for _, row := range tt.result.Rows {

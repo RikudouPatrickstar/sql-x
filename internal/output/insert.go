@@ -18,10 +18,11 @@ type insertStreamWriter struct {
 	table   string
 	batch   int
 
-	columns   []string
-	header    string
-	rowNumber int
-	pending   []string
+	columns     []string
+	columnTypes []string
+	header      string
+	rowNumber   int
+	pending     []string
 }
 
 func newInsertStreamWriter(w io.Writer, plan Plan) *insertStreamWriter {
@@ -38,7 +39,7 @@ func newInsertStreamWriter(w io.Writer, plan Plan) *insertStreamWriter {
 }
 
 // Begin 校验列名与目标表，并生成每条 INSERT 共用的语句前缀。
-func (w *insertStreamWriter) Begin(columns []string) error {
+func (w *insertStreamWriter) Begin(columns []string, columnTypes []string) error {
 	if err := validateInsertDialect(w.dialect); err != nil {
 		return err
 	}
@@ -69,6 +70,7 @@ func (w *insertStreamWriter) Begin(columns []string) error {
 	}
 
 	w.columns = append([]string(nil), columns...)
+	w.columnTypes = append([]string(nil), columnTypes...)
 	w.header = fmt.Sprintf("INSERT INTO %s (%s) VALUES ", quotedTable, strings.Join(quotedColumns, ", "))
 	return nil
 }
@@ -119,7 +121,7 @@ func writeInsert(w io.Writer, result *db.Result, plan Plan) error {
 		return nil
 	}
 	writer := newInsertStreamWriter(w, plan)
-	if err := writer.Begin(result.Columns); err != nil {
+	if err := writer.Begin(result.Columns, result.ColumnTypes); err != nil {
 		return err
 	}
 	for _, row := range result.Rows {

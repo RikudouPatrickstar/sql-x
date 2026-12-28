@@ -343,7 +343,7 @@ func streamCursorTo(cursor db.Cursor, plan output.Plan, maxRows int, maxRowsSet 
 	if err != nil {
 		return 0, false, nil, err
 	}
-	if err := writer.Begin(cursor.Columns()); err != nil {
+	if err := writer.Begin(cursor.Columns(), cursor.ColumnTypes()); err != nil {
 		return 0, false, nil, err
 	}
 	for {
