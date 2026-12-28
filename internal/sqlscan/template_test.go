@@ -269,6 +269,38 @@ func TestIsValidParamName(t *testing.T) {
 	}
 }
 
+func TestParamsRejectInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	invalid := string([]byte{0xff})
+	scanner := newTestScanner(t, DialectGeneric)
+
+	if _, err := scanner.NormalizeInlineWithParams("SELECT '${x}' AS v", map[string]string{"x": invalid}); err == nil ||
+		!strings.Contains(err.Error(), "命令行指定的 SQL 不是有效的 UTF-8") {
+		t.Fatalf("命令行参数值含非法 UTF-8 应报错，实际：%v", err)
+	}
+
+	if _, err := scanner.ReadWithParams("-", bytes.NewBufferString("SELECT '${x}' AS v"), map[string]string{"x": invalid}); err == nil ||
+		!strings.Contains(err.Error(), "标准输入中的 SQL 不是有效的 UTF-8") {
+		t.Fatalf("标准输入参数值含非法 UTF-8 应报错，实际：%v", err)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "query.sql")
+	if err := os.WriteFile(path, []byte("SELECT '${x}' AS v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scanner.ReadWithParams(path, nil, map[string]string{"x": invalid}); err == nil ||
+		!strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "不是有效的 UTF-8") {
+		t.Fatalf("SQL 文件参数值含非法 UTF-8 应报错，实际：%v", err)
+	}
+
+	got, err := scanner.NormalizeInlineWithParams("SELECT '${x}' AS v", map[string]string{"x": "正常值"})
+	if err != nil || got != "SELECT '正常值' AS v" {
+		t.Fatalf("合法 UTF-8 参数不应回归：got=%q err=%v", got, err)
+	}
+}
+
 func TestReadAndNormalizeInlineWithParams(t *testing.T) {
 	t.Parallel()
 

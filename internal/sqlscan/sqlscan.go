@@ -149,6 +149,12 @@ func (s *Scanner) ReadWithParams(path string, stdin io.Reader, params map[string
 		}
 		return "", fmt.Errorf("%s 中的 SQL 参数替换失败：%w", path, err)
 	}
+	if !utf8.ValidString(rendered) {
+		if path == "-" {
+			return "", fmt.Errorf("标准输入中的 SQL 不是有效的 UTF-8")
+		}
+		return "", fmt.Errorf("SQL 文件 %s 不是有效的 UTF-8", path)
+	}
 
 	sql, err := s.Normalize(rendered)
 	if err != nil {
@@ -173,6 +179,9 @@ func (s *Scanner) NormalizeInlineWithParams(raw string, params map[string]string
 	rendered, err := s.Substitute(raw, params)
 	if err != nil {
 		return "", fmt.Errorf("命令行指定的 SQL 参数替换失败：%w", err)
+	}
+	if !utf8.ValidString(rendered) {
+		return "", fmt.Errorf("命令行指定的 SQL 不是有效的 UTF-8")
 	}
 	sql, err := s.Normalize(rendered)
 	if err != nil {

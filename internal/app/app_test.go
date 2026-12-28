@@ -236,6 +236,16 @@ func TestSQLiteParamSubstitution(t *testing.T) {
 		t.Fatalf("参数中的写语句应被只读检查拒绝：%+v", bypass)
 	}
 
+	// 参数值中的非法 UTF-8 不能进入最终 SQL。
+	invalidUTF8 := runTest(t, append([]string{
+		"-e", "SELECT '${x}' AS v",
+		"--param", "x=" + string([]byte{0xff}),
+		"--format", "csv",
+	}, baseArgs...), "", nil, nil)
+	if invalidUTF8.code != ExitFailure || !strings.Contains(invalidUTF8.stderr, "不是有效的 UTF-8") {
+		t.Fatalf("参数值含非法 UTF-8 应被拒绝：%+v", invalidUTF8)
+	}
+
 	// 确认前面的写操作均未执行，表和数据仍然存在。
 	check := runTest(t, append([]string{
 		"-e", "SELECT COUNT(*) AS total FROM users",
