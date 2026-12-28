@@ -1,17 +1,14 @@
 # sql-x
 
-`sql-x` 是一个用于对数据库执行单条 SQL 或进入交互式会话的命令行工具。终端默认显示表格，导出支持 CSV、TSV、JSON、JSONL、Markdown 和 INSERT 语句。默认只允许只读查询。数据库连接可来自 YAML 配置中的命名连接，也可以用命令行参数直接创建临时连接。
+`sql-x` 是一个用于对数据库执行单条 SQL 或进入交互式会话的命令行工具。默认只允许只读查询，终端默认显示表格，支持多种导出格式；数据库连接可来自 YAML 配置中的命名连接，也可以用命令行参数直接创建临时连接。
 
 ## 特性
 
-- 纯 Go 实现，可用 `CGO_ENABLED=0` 构建单二进制。SQLite 和 Oracle 不依赖外部客户端库。
-- 支持 `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle` 六种驱动。
-- SQL 可来自文件、标准输入（`-`）、`-e/--execute`，或通过 `-i/--interactive` 进入交互式会话（未提供 SQL 且标准输入是终端时自动进入）。
-- 支持用 `--param NAME=VALUE` 替换 SQL 中的 `${NAME}` 占位符（仅非交互模式）。
+- 纯 Go 实现，支持 `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle` 六种驱动，可用 `CGO_ENABLED=0` 构建单二进制；SQLite 和 Oracle 不依赖外部客户端库。
+- SQL 可来自文件、标准输入（`-`）、`-e/--execute`，或通过 `-i/--interactive` 进入交互式会话（未提供 SQL 且标准输入是终端时自动进入）；非交互模式支持 `--param NAME=VALUE` 替换 `${NAME}` 占位符。
 - 默认只读，`INSERT`、`UPDATE`、`DELETE`、DDL 等写操作必须显式传入 `--allow-write`。
-- 终端默认显示 `table` 表格，交互模式固定使用 `table`；导出支持 `csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）、`markdown` 和 `insert`。非交互导出逐行流式输出，可用 `--max-rows` 限制行数。
-- 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
-- YAML 配置支持多个命名连接，连接必须显式选择，不提供默认连接。配置文件路径可由 `SQL_X_CONFIG` 指定。
+- 终端默认显示 `table`，交互模式固定使用 `table`；导出支持 `csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）、`markdown` 和 `insert`，非交互导出逐行流式输出，可用 `--max-rows` 限制行数。
+- 状态摘要写入 stderr，stdout 只包含查询结果；YAML 配置支持多个命名连接，连接必须显式选择，不提供默认连接，配置文件路径可由 `SQL_X_CONFIG` 指定。
 
 ## 下载与发布
 
@@ -70,27 +67,7 @@ SQLite 的 `path` 除 `:memory:` 外必须是已存在的数据库文件，不�
 
 ## 常用参数组合
 
-本节用 `prod` 表示配置文件中的网络数据库连接名，实际使用时替换为自己的连接名。连接必须显式指定：使用 `--connection` 时从配置文件加载命名连接，只使用 `--driver` 等命令行连接选项时不读取任何配置文件和 `SQL_X_CONFIG`，直接创建临时连接，例如：
-
-```bash
-sql-x -e "SELECT 1 AS n" --driver sqlite --path :memory:
-```
-
-### 输入来源
-
-```bash
-# 直接执行 SQL
-sql-x -e "SELECT 1" --connection prod
-
-# 执行 SQL 文件
-sql-x report.sql --connection prod
-
-# 从标准输入读取 SQL，必须显式写 -
-cat query.sql | sql-x - --connection prod
-
-# 进入交互模式
-sql-x -i --connection prod
-```
+本节用 `prod` 表示配置文件中的网络数据库连接名。各输入来源见“快速开始”和“用法”章节，下面列出常用组合。
 
 ### SQL 参数替换
 
@@ -121,26 +98,17 @@ cat query.sql | sql-x - --connection prod --param id=1
 ### 输出与文件
 
 ```bash
-# 标准输出是终端时默认显示表格，否则默认输出 CSV
-sql-x -e "SELECT 1 AS n" --connection prod
-sql-x -e "SELECT 1 AS n" --connection prod | cat
-
-# 显式指定导出格式
+# 标准输出是终端时默认表格，否则默认 CSV；可显式指定格式
 sql-x -e "SELECT 1 AS n" --connection prod --format json
 
 # 写入文件，省略格式时默认 CSV，扩展名不会决定格式
-sql-x -e "SELECT 1 AS n" --connection prod --output result.csv
 sql-x -e "SELECT 1 AS n" --connection prod --output result.json --format json
 
-# 省略 CSV 或 TSV 表头
-sql-x -e "SELECT 1 AS n" --connection prod --format csv --no-header
-
-# 最多输出 5 行
-sql-x -e "SELECT * FROM big_table" --connection prod --format csv --max-rows 5
+# 省略表头并限制行数
+sql-x -e "SELECT * FROM big_table" --connection prod --format csv --no-header --max-rows 5
 
 # 导出 INSERT 语句到文件，批量合并与限制行数同样生效
 sql-x -e "SELECT id, name FROM users ORDER BY id" --connection prod --format insert --insert-table public.users --insert-batch 2 --output restore.sql
-sql-x -e "SELECT id, name FROM users ORDER BY id" --connection prod --format insert --insert-table public.users --max-rows 10 --output -
 ```
 
 ### 连接与配置
@@ -149,17 +117,10 @@ sql-x -e "SELECT id, name FROM users ORDER BY id" --connection prod --format ins
 # 指定配置文件并选择命名连接
 sql-x -e "SELECT 1" --config ./sql-x.yaml --connection prod
 
-# 在同驱动连接上覆盖单个字段
+# 覆盖单个字段；空字符串或 0 清除继承值（例如清空 CA 后切换 TLS 模式）
 sql-x -e "SELECT 1" --connection prod --password other
-
-# 清空继承的 CA 文件后切换 TLS 模式
 sql-x -e "SELECT 1" --connection prod --tls-mode require --tls-ca ""
-
-# 清除继承的 host 和端口，回到默认值
 sql-x -e "SELECT 1" --connection prod --host "" --port 0
-
-# 不读取任何配置文件，只用命令行参数创建临时连接
-sql-x -e "SELECT 1" --driver sqlite --path :memory:
 ```
 
 ### 只读与写操作
@@ -175,65 +136,22 @@ sql-x -e "CREATE TABLE t (id INT)" --driver sqlite --path :memory: --allow-write
 ### 交互模式
 
 ```bash
-# 未提供 SQL 且标准输入是终端时自动进入交互模式
-sql-x --connection prod
-
-# 交互模式也可以读取管道输入
-printf 'SELECT 1;\n\\quit\n' | sql-x -i --connection prod
-
-# 禁用内置全屏分页查看器
-sql-x -i --no-pager --connection prod
+sql-x --connection prod                  # 未提供 SQL 且 stdin 是终端时自动进入
+printf 'SELECT 1;\n\\quit\n' | sql-x -i --connection prod   # 管道输入
+sql-x -i --no-pager --connection prod    # 启动时禁用全屏查看器
 ```
 
-交互模式中切换数据库使用 `\use`，切换命名连接使用 `\connect`。SQL 语句 `USE` 不受支持，非交互模式请使用 `--database` 或选择对应连接。
+交互模式中切换数据库使用 `\use`，切换命名连接使用 `\connect`；SQL 语句 `USE` 不受支持，非交互模式请使用 `--database` 或选择对应连接。
 
 ### 常见错误组合
 
-**输入来源**
-
-- `sql-x query.sql -e "SELECT 1"`：SQL 文件和 `-e` 只能提供一个。
-- `sql-x -e "SELECT 1" -i`：`-e` 和 `-i` 不能同时使用。
-- `cat query.sql | sql-x`：非终端输入没有指定 SQL 来源，需要写成 `sql-x -`。
-
-**输出与格式**
-
-- `sql-x -e "SELECT 1" --format table | cat`：非终端不能使用 `table`。
-- `sql-x -e "SELECT 1" --format table --output out.txt`：`table` 不能与 `--output` 同时使用。
-- `sql-x -e "SELECT 1" --format table --output -`：`table` 同样不能与 `--output -` 同时使用。
-- `sql-x -e "SELECT 1" --format json --no-header`：`--no-header` 只适用于 CSV 和 TSV。
-- `sql-x -e "SELECT 1" --no-header`：终端默认使用 `table`，需要显式指定 `--format csv --no-header`。
-- `sql-x -e "SELECT 1" --max-rows 0`：`--max-rows` 必须为正整数。
-- `sql-x -e "SELECT 1" --format insert`：`insert` 格式必须通过 `--insert-table <TABLE>` 指定目标表。
-- `sql-x -e "SELECT 1" --format csv --insert-table users`：`--insert-table` 只能与 `--format insert` 一起使用。
-- `sql-x -e "SELECT 1" --format json --insert-batch 2`：`--insert-batch` 只能与 `--format insert` 一起使用。
-- `sql-x -e "SELECT 1" --format insert --insert-table users --insert-batch 0`：`--insert-batch` 必须为正整数。
-- `sql-x -e "SELECT 1" --format insert --insert-table users --no-header`：`--no-header` 只适用于 CSV 和 TSV。
-- `sql-x -e "SELECT 1" --format insert --insert-table users -i`：交互模式只支持 `table`，不支持 `insert`。
-
-**连接与配置**
-
-- `sql-x -e "SELECT 1"`：必须使用 `--connection` 或 `--driver` 指定连接。
-- `sql-x --config sql-x.yaml -e "SELECT 1"`：`--config` 需要与 `--connection` 同时使用。
-- `sql-x --connection prod --driver sqlite --path :memory: -e "SELECT 1"`：`prod` 的驱动与 `--driver sqlite` 冲突。
-- `sql-x -e "SELECT 1" --connect-timeout 15`：连接超时必须带单位，如 `15s`。
-
-**交互模式**
-
-- `sql-x -i --format csv --connection prod`：交互模式只支持 `table`。
-- `sql-x -i --output out.txt --connection prod`：交互模式不支持 `--output`。
-- `sql-x -i --max-rows 10 --connection prod`：交互模式不支持 `--max-rows`。
-
-**SQL 参数**
-
-- `sql-x -e "SELECT ${id}" --param id`：`--param` 必须是 `NAME=VALUE` 格式。
-- `sql-x -e "SELECT ${id}" --connection prod`：占位符缺少参数会报错。
-- `sql-x -e "SELECT 1" --connection prod --param x=1`：传入未使用的参数会报错。
-- `sql-x -i --connection prod --param id=1`：交互模式不支持 `--param`。
-
-**只读与语句**
-
-- `sql-x -e "CREATE TABLE t (id INT)" --connection prod`：默认只读，写操作需要 `--allow-write`。
-- `sql-x -e "USE other_db" --connection prod`：非交互模式不支持 `USE`，请使用 `--database` 或选择对应连接。
+- 输入来源：`sql-x query.sql -e "SELECT 1"` 或 `sql-x -e "SELECT 1" -i` 中 SQL 文件、`-e`、`-i` 只能提供一个；`cat query.sql | sql-x` 缺少 SQL 来源，需写成 `sql-x -`。
+- 输出格式：`--format table` 只能用于终端，不能配合管道或 `--output`（含 `--output -`）；`--no-header` 只适用于 CSV 和 TSV，终端默认 `table` 时需显式指定 `--format csv`；`--max-rows` 和 `--insert-batch` 必须为正整数。
+- insert 选项：`--format insert` 必须同时指定 `--insert-table`；`--insert-table` 和 `--insert-batch` 只能与 `--format insert` 一起使用；交互模式只支持 `table`，不支持 `insert`。
+- 连接：必须使用 `--connection` 或 `--driver` 指定连接；`--config` 需要与 `--connection` 同时使用；命名连接的驱动与 `--driver` 冲突时会报错；`--connect-timeout` 必须带单位，如 `15s`。
+- 交互模式：只支持 `table`，不支持 `--output`、`--max-rows` 和 `--param`。
+- SQL 参数：`--param` 必须是 `NAME=VALUE`；占位符缺少参数、传入未使用的参数、重复参数名或非法参数名都会报错。
+- 只读与语句：默认只读，写操作需要 `--allow-write`；`USE` 不受支持，请使用 `--database` 或切换连接。
 
 ## 用法
 
@@ -288,7 +206,7 @@ sql-x [选项] -i
 
 当前工作目录下的 `sql-x.yaml` **不会**被自动加载。显式指定或由 `SQL_X_CONFIG` 指定的文件不存在时直接报错，不回退。自动查找命中的文件如果解析失败也会直接报错。
 
-上述查找和 `SQL_X_CONFIG` 只在传入 `--connection` 时生效。未传入 `--connection` 时只接受 `--driver` 等命令行连接选项并创建临时连接，完全不读取配置文件，也不继承配置中的连接字段。`--config` 必须与 `--connection` 同时使用，单独传入会报用法错误。
+上述查找只在传入 `--connection` 时生效；`--config` 必须与 `--connection` 同时使用。
 
 `sql-x` 的连接配置只读取 `SQL_X_CONFIG`，不通过环境变量提供数据库连接参数。PostgreSQL 连接按配置显式构造，不读取 `PG*` 环境变量，也不读取 `~/.postgresql/root.crt`、`.pgpass` 或 service 文件；`tls.ca_file` 为空时使用系统根证书，`disable` 模式不加载任何 TLS 材料。其他库或运行环境可能读取自身环境变量，例如 Oracle 官方驱动运行时会读取 `ORACLE_GO_*` 等变量，它们不属于 `sql-x` 配置。
 
@@ -342,16 +260,9 @@ YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误
 
 ### 连接选择与优先级
 
-配置文件不保存默认连接，也没有名为 `default` 或唯一连接的隐式选择规则。连接必须显式指定：
+配置文件不保存默认连接，也没有隐式选择规则。传入 `--connection <NAME>` 时加载配置文件并选择该命名连接，未加载配置文件或连接不存在时报错；未传入时只使用 `--driver` 等命令行连接选项创建临时连接，不读取配置文件或 `SQL_X_CONFIG`；两者都未传入时报用法错误。
 
-- 传入 `--connection <NAME>` 时加载配置文件，选择该命名连接。没有加载配置文件或配置中不存在该连接时会报错。
-- 未传入 `--connection` 时只使用 `--driver` 等命令行连接选项创建临时连接，不读取配置文件和环境变量 `SQL_X_CONFIG`，也不继承配置中的连接字段。
-- 两者都未传入时报用法错误。
-
-连接参数优先级：**命令行连接选项 > 选中的命名连接 > 内置默认值**。命令行选项可以只覆盖部分字段。
-
-- 显式指定 `--connection` 时，如果该连接配置了驱动，必须与 `--driver` 一致，否则报错。
-- `--host`、`--user`、`--password`、`--database`、`--path`、`--tls-mode`、`--tls-ca` 显式传入空字符串，或 `--port`、`--connect-timeout` 显式传入 0，会清除从配置继承的值。清除后按默认值处理，必填项缺失时仍会报错。
+优先级：**命令行连接选项 > 选中的命名连接 > 内置默认值**，命令行可只覆盖部分字段。显式指定 `--connection` 时，如果该连接配置了驱动，必须与 `--driver` 一致，否则报错。`--host`、`--user`、`--password`、`--database`、`--path`、`--tls-mode`、`--tls-ca` 传入空字符串，或 `--port`、`--connect-timeout` 传入 0，会清除从配置继承的值；清除后按默认值处理，必填项缺失仍会报错。
 
 ### TLS
 
@@ -455,10 +366,6 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 | `--output FILE` | 省略 `--format` 时按 `csv` 写入文件 |
 | `--format FORMAT --output FILE` | 指定格式写入文件，不能使用 `table` |
 | `--output -` | 写入标准输出，省略 `--format` 时同样按 `csv` 输出 |
-| `--no-header` | 仅 `csv` 和 `tsv` 可用，省略表头行 |
-| `--max-rows N` | 最多输出 N 行，达到上限时在状态摘要中提示结果可能被截断 |
-| `--insert-table TABLE` | `insert` 格式的目标表，必填，支持 `schema.table` 和带引号段 |
-| `--insert-batch N` | `insert` 格式每条语句合并的行数，默认 `1`，仅 `insert` 格式可用 |
 
 - `table` 只用于终端展示，不能与 `--output` 同时使用（包括 `--output -`）。交互模式固定使用 `table` 格式，禁止 `--output` 和 `--max-rows`，结果直接写到标准输出。
 - 非交互模式下 `csv`、`tsv`、`json`、`jsonl`、`markdown` 和 `insert` 按游标逐行写出，sql-x 不额外缓存全部结果。`table` 需要先计算列宽，会收集完整结果后再输出。
@@ -484,7 +391,7 @@ INSERT INTO "public"."users" ("id", "name") VALUES (1, 'Alice'), (2, 'Bob');
 - 标识符按目标方言引用：`postgres`、`sqlite`、`oracle` 使用双引号并双写内部双引号；`mysql`、`mariadb` 使用反引号并双写内部反引号；`sqlserver` 使用方括号并把内部 `]` 写成 `]]`。列名同样按此规则引用。
 - 非 NULL 普通值（`KindText`）按查询结果的列类型元数据决定字面量形式。`NULL` 输出 `NULL`，行的单元格少于列数时缺失列按 `NULL` 处理。
 - 数值列和布尔列按目标方言与源结果列的数据库类型名输出不带引号的字面量：
-  - 数值类型按方言识别：`postgres` 支持 `SMALLINT`、`INTEGER`、`INT`、`INT2`、`INT4`、`INT8`、`BIGINT`、`SERIAL` 系列（`SERIAL`、`BIGSERIAL`、`SMALLSERIAL`、`SERIAL2`、`SERIAL4`、`SERIAL8`）、`NUMERIC`、`DECIMAL`、`REAL`、`FLOAT4`、`FLOAT8`、`DOUBLE PRECISION`、`MONEY`；`mysql`、`mariadb` 支持 `TINYINT`、`SMALLINT`、`MEDIUMINT`、`INT`、`INTEGER`、`BIGINT`、`DECIMAL`、`NUMERIC`、`FLOAT`、`DOUBLE`、`REAL`；`sqlite` 支持声明类型 `INTEGER`、`INT`、`SMALLINT`、`BIGINT`、`TINYINT`、`MEDIUMINT`、`REAL`、`DOUBLE`、`FLOAT`、`NUMERIC`、`DECIMAL`；`sqlserver` 支持 `BIGINT`、`INT`、`SMALLINT`、`TINYINT`、`DECIMAL`、`NUMERIC`、`MONEY`、`SMALLMONEY`、`FLOAT`、`REAL`；`oracle` 支持 `NUMBER`、`DECIMAL`、`FLOAT`、`BINARY_FLOAT`、`BINARY_DOUBLE`、`INTEGER`。
+  - 数值类型按方言识别：`postgres`：`SMALLINT`/`INTEGER`/`INT`/`INT2`/`INT4`/`INT8`/`BIGINT`/`SERIAL` 系列（`SERIAL`、`BIGSERIAL`、`SMALLSERIAL`、`SERIAL2`、`SERIAL4`、`SERIAL8`）/`NUMERIC`/`DECIMAL`/`REAL`/`FLOAT4`/`FLOAT8`/`DOUBLE PRECISION`/`MONEY`；`mysql`、`mariadb`：`TINYINT`/`SMALLINT`/`MEDIUMINT`/`INT`/`INTEGER`/`BIGINT`/`DECIMAL`/`NUMERIC`/`FLOAT`/`DOUBLE`/`REAL`；`sqlite`（声明类型）：`INTEGER`/`INT`/`SMALLINT`/`BIGINT`/`TINYINT`/`MEDIUMINT`/`REAL`/`DOUBLE`/`FLOAT`/`NUMERIC`/`DECIMAL`；`sqlserver`：`BIGINT`/`INT`/`SMALLINT`/`TINYINT`/`DECIMAL`/`NUMERIC`/`MONEY`/`SMALLMONEY`/`FLOAT`/`REAL`；`oracle`：`NUMBER`/`DECIMAL`/`FLOAT`/`BINARY_FLOAT`/`BINARY_DOUBLE`/`INTEGER`。
   - 数值文本需符合可选正负号、整数或小数、科学计数法，才输出为不带引号的数字；空串、`NaN`、`Infinity` 或包含其他字符时回退为字符串字面量。
   - 布尔类型：`postgres`、`mysql`、`mariadb` 的 `BOOL`、`BOOLEAN` 按 `true`/`TRUE`/`t`/`1` 和 `false`/`FALSE`/`f`/`0` 识别，输出 `TRUE` 或 `FALSE`；`sqlserver` 的 `BIT` 按同样规则识别，输出 `1` 或 `0`；无法识别时回退为字符串字面量。`sqlite` 和 `oracle` 暂不按布尔类型处理。
   - 其他类型（文本、日期时间、UUID、JSON 等）或类型名为空（例如表达式列、驱动未提供类型名）时保持字符串字面量，数值文本也会加引号。字符串回退依赖目标列的隐式转换，仍可用于跨库导入。
@@ -521,24 +428,18 @@ go vet ./...
 go test ./...
 ```
 
-默认测试不依赖外部服务，覆盖按方言扫描 SQL 与只读检查、流式输出与 `--max-rows`、输出文件替换、游标提前关闭、YAML 配置与查找、命令行解析、输出格式、SQLite 端到端与交互复用，以及各驱动连接配置、标准 TLS 证书链握手和 Oracle 临时 wallet 配置。交互相关测试还覆盖输入会话与查询取消，以及全屏分页查看器的按键滚动、固定表头、表格底边框、横向对齐、小结果直出、按需读取、临时文件缓存、列宽截断和提前退出取消等。CI 流水线在推送 `v*` 标签或手动触发时运行格式检查、`go vet` 和这些测试，并交叉编译全部发布平台。
+默认测试不依赖外部服务，覆盖 SQL 按方言扫描与只读检查、配置与命令行解析、输出格式、SQLite 端到端、交互会话与分页查看器、各驱动连接配置及 TLS 握手配置等。CI 在推送 `v*` 标签或手动触发时运行格式检查、`go vet` 和这些测试，并交叉编译全部发布平台。
 
-如需验证真实网络数据库，可运行：
+验证真实网络数据库可运行 `./scripts/integration-test.sh`：脚本通过 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，运行 `internal/db` 中的 `TestIntegration*` 测试（未设置 `SQL_X_TEST_*` 时自动跳过）；MySQL 和 SQL Server 使用 `prefer` 加密连接，其余为普通 TCP，不包含自定义 CA 和 Oracle TCPS 真实握手测试。首次运行需拉取镜像，Docker 需有足够内存。
 
-```bash
-./scripts/integration-test.sh
-```
-
-脚本会通过 Docker 启动 PostgreSQL、MySQL、MariaDB、SQL Server 和 Oracle Free，并运行 `internal/db` 中的 `TestIntegration*` 集成测试，未设置 `SQL_X_TEST_*` 时这些测试会自动跳过。首次运行需要拉取镜像，且 Docker 环境需有足够内存。集成测试中 MySQL 和 SQL Server 使用 `prefer` 走不校验证书的加密连接，其余使用普通 TCP，不包含自定义 CA 校验和 Oracle TCPS 的真实握手测试。
-
-如需验证常见字段类型的解码与输出格式，可运行字段类型覆盖测试：
+验证常见字段类型的解码与输出可运行字段类型覆盖测试：
 
 ```bash
 ./scripts/type-coverage-test.sh            # 测试全部六类数据库
 ./scripts/type-coverage-test.sh sqlite postgres
 ```
 
-测试数据位于 `scripts/type-fixtures/`，每类数据库包含常规值、全 `NULL` 和空值/边界值三行数据。测试按各数据库支持情况覆盖数值、布尔、字符串、二进制、日期时间、JSON 等常见类型，以及部分数据库特有类型（如 PostgreSQL 的数组/枚举、MariaDB 的 UUID/INET6、SQL Server 的 `UNIQUEIDENTIFIER` 等）。Oracle 测试数据不包含官方驱动未支持的 `XMLTYPE` 等类型。脚本会逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestTypeCoverage`，每个数据库测试完成后立即释放容器。SQLite 使用本地临时数据库文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前额外打印查询结果的 JSON。
+测试数据位于 `scripts/type-fixtures/`，每类数据库含常规值、全 `NULL` 和空值/边界值三行，按各数据库支持情况覆盖数值、布尔、字符串、二进制、日期时间、JSON 及部分特有类型（Oracle 不含官方驱动未支持的 `XMLTYPE` 等）。脚本逐个启动容器、加载数据并运行 `internal/db` 与 `internal/app` 中的 `TestTypeCoverage`，每个数据库测试后立即释放容器；SQLite 使用本地临时文件。设置 `SQL_X_TYPE_DEBUG=1` 可在测试前打印查询结果 JSON。
 
 ## 开源协议
 
