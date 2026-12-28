@@ -290,7 +290,7 @@ sql-x [选项] -i
 
 上述查找和 `SQL_X_CONFIG` 只在传入 `--connection` 时生效。未传入 `--connection` 时只接受 `--driver` 等命令行连接选项并创建临时连接，完全不读取配置文件，也不继承配置中的连接字段。`--config` 必须与 `--connection` 同时使用，单独传入会报用法错误。
 
-`sql-x` 的连接配置只读取 `SQL_X_CONFIG`，不通过环境变量提供数据库连接参数。其他库或运行环境可能读取自身环境变量，例如 Oracle 官方驱动运行时会读取 `ORACLE_GO_*` 等变量，它们不属于 `sql-x` 配置。
+`sql-x` 的连接配置只读取 `SQL_X_CONFIG`，不通过环境变量提供数据库连接参数。PostgreSQL 连接按配置显式构造，不读取 `PG*` 环境变量，也不读取 `~/.postgresql/root.crt`、`.pgpass` 或 service 文件；`tls.ca_file` 为空时使用系统根证书，`disable` 模式不加载任何 TLS 材料。其他库或运行环境可能读取自身环境变量，例如 Oracle 官方驱动运行时会读取 `ORACLE_GO_*` 等变量，它们不属于 `sql-x` 配置。
 
 完整示例见 [`sql-x.example.yaml`](sql-x.example.yaml)：
 

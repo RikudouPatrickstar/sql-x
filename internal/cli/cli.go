@@ -169,8 +169,9 @@ INSERT 输出：
   查找顺序为 --config、环境变量 SQL_X_CONFIG、可执行文件同级 sql-x.yaml、
   用户主目录 .sql-x.yaml、Unix 系统 /etc/sql-x/config.yaml。只加载第一个
   存在的文件，不合并多个文件。sql-x 只通过 SQL_X_CONFIG 环境变量指定配置文件
-  路径，不通过环境变量提供连接参数。其他驱动库或运行环境可能读取自身环境变量，
-  例如 Oracle 官方驱动的 ORACLE_GO_*。
+  路径，不通过环境变量提供连接参数。PostgreSQL 不读取 PG* 环境变量以及
+  ~/.postgresql/root.crt、.pgpass、service 文件。其他驱动库或运行环境可能读取
+  自身环境变量，例如 Oracle 官方驱动的 ORACLE_GO_*。
 
   连接必须通过 --connection <NAME> 或 --driver <DRIVER> 显式指定。使用
   --connection 时从配置文件加载该命名连接，未指定 --connection 时只使用命令行

@@ -2,6 +2,8 @@ package db
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +100,73 @@ func TestPostgresConnConfig(t *testing.T) {
 		Host: "127.0.0.1", Port: 5432, User: "u", Database: "d", TLSMode: "bogus", ConnectTimeout: time.Second,
 	}); err == nil {
 		t.Fatal("非法 sslmode 应报错")
+	}
+}
+
+func TestPostgresConnConfigIgnoresLibpqEnvironmentAndFiles(t *testing.T) {
+	home := t.TempDir()
+	rootDir := filepath.Join(home, ".postgresql")
+	if err := os.MkdirAll(rootDir, 0o700); err != nil {
+		t.Fatalf("创建测试目录失败：%v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "root.crt"), []byte("invalid root cert"), 0o600); err != nil {
+		t.Fatalf("写入无效 root.crt 失败：%v", err)
+	}
+	invalidCA := filepath.Join(home, "env-root.crt")
+	if err := os.WriteFile(invalidCA, []byte("invalid env root cert"), 0o600); err != nil {
+		t.Fatalf("写入无效环境变量 CA 失败：%v", err)
+	}
+	passfile := filepath.Join(home, ".pgpass")
+	if err := os.WriteFile(passfile, []byte("127.0.0.1:5432:*:*:from-passfile\n"), 0o600); err != nil {
+		t.Fatalf("写入测试 .pgpass 失败：%v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PGHOST", "env-host.invalid")
+	t.Setenv("PGPORT", "6543")
+	t.Setenv("PGUSER", "env-user")
+	t.Setenv("PGPASSWORD", "env-password")
+	t.Setenv("PGDATABASE", "env-db")
+	t.Setenv("PGSSLMODE", "require")
+	t.Setenv("PGSSLROOTCERT", invalidCA)
+	t.Setenv("PGPASSFILE", passfile)
+	t.Setenv("PGSERVICE", "missing-service")
+	t.Setenv("PGSERVICEFILE", filepath.Join(home, "missing-service.conf"))
+
+	base := Config{
+		Driver:         DriverPostgres,
+		Host:           "db.local",
+		Port:           5433,
+		User:           "app",
+		Password:       "explicit-password",
+		Database:       "appdb",
+		TLSMode:        "disable",
+		ConnectTimeout: 3 * time.Second,
+	}
+	pgConfig, err := postgresConnConfig(base)
+	if err != nil {
+		t.Fatalf("disable 模式不应受 PGSSLROOTCERT 或 libpq 默认文件影响：%v", err)
+	}
+	if pgConfig.Host != "db.local" || pgConfig.Port != 5433 || pgConfig.User != "app" ||
+		pgConfig.Password != "explicit-password" || pgConfig.Database != "appdb" || pgConfig.TLSConfig != nil {
+		t.Fatalf("连接配置应完全来自 sql-x 设置：host=%q port=%d user=%q password=%q db=%q tls=%v",
+			pgConfig.Host, pgConfig.Port, pgConfig.User, pgConfig.Password, pgConfig.Database, pgConfig.TLSConfig)
+	}
+	if len(pgConfig.Fallbacks) != 0 {
+		t.Fatalf("disable 模式不应有回退配置：%+v", pgConfig.Fallbacks)
+	}
+
+	emptyPassword := base
+	emptyPassword.Password = ""
+	emptyPassword.TLSMode = "verify-full"
+	pgConfig, err = postgresConnConfig(emptyPassword)
+	if err != nil {
+		t.Fatalf("verify-full 不应读取无效 ~/.postgresql/root.crt 或 PGSSLROOTCERT：%v", err)
+	}
+	if pgConfig.Password != "" {
+		t.Fatalf("空密码不应从 .pgpass 或 PGPASSWORD 继承：%q", pgConfig.Password)
+	}
+	if pgConfig.TLSConfig == nil || pgConfig.TLSConfig.InsecureSkipVerify || pgConfig.TLSConfig.RootCAs == nil {
+		t.Fatalf("verify-full 应使用系统根证书并校验证书：%+v", pgConfig.TLSConfig)
 	}
 }
 
