@@ -1,6 +1,6 @@
 # sql-x
 
-`sql-x` 是一个纯 Go 编写的命令行工具，用于对数据库执行单条 SQL 或进入交互式会话。终端默认显示表格，导出支持 CSV、TSV、JSON、JSONL、Markdown 和 INSERT 语句。默认只允许只读查询。数据库连接定义在 YAML 配置的命名连接中，也可以用命令行参数临时覆盖。
+`sql-x` 是一个用于对数据库执行单条 SQL 或进入交互式会话的命令行工具。终端默认显示表格，导出支持 CSV、TSV、JSON、JSONL、Markdown 和 INSERT 语句。默认只允许只读查询。数据库连接可来自 YAML 配置中的命名连接，也可以用命令行参数直接创建临时连接。
 
 ## 特性
 
@@ -112,7 +112,7 @@ cat query.sql | sql-x - --connection prod --param id=1
 
 - 参数名区分大小写，只能包含 ASCII 字母、数字和下划线，且不能以数字开头。
 - 参数值只替换一次，不会对插入的值递归展开。
-- 字符串外的 `${NAME}` 原样替换为参数值。单引号、双引号、MySQL 反引号和 SQL Server 方括号内会按当前方言转义：引号或右侧定界符重复一次，MySQL/MariaDB 字符串和 PostgreSQL `E'...'` 中的反斜杠也会重复。
+- 字符串外的 `${NAME}` 原样替换为参数值。单引号、双引号、反引号（MySQL、MariaDB、SQLite）和方括号（SQL Server、SQLite）内会按当前方言转义：引号或右侧定界符重复一次，MySQL/MariaDB 字符串和 PostgreSQL `E'...'` 中的反斜杠也会重复。
 - 注释、PostgreSQL dollar-quoted 字符串和 Oracle `q'...'` 引用内的 `${...}` 不替换，也不计入已使用参数。
 - 每个占位符都必须提供参数；传入但未在 SQL 中使用的 `--param` 会报错。缺少参数、占位符格式错误和重复参数名都会报错。
 - 参数替换在单语句校验和只读检查之前完成，替换后的最终 SQL 必须是合法 UTF-8，并仍须满足这些限制。参数是文本替换，不会作为数据库绑定参数提交；请只传入可信值，需要强隔离时仍应使用只读数据库账号。
@@ -254,14 +254,14 @@ sql-x [选项] -i
 | `--param <NAME=VALUE>` | 替换 SQL 中的 `${NAME}` 占位符，可重复指定（仅非交互模式） |
 | `-c, --config <FILE>` | 指定配置文件，需与 `--connection` 同时使用 |
 | `-n, --connection <NAME>` | 使用配置中的命名连接 |
-| `-t, --driver <DRIVER>` | 数据库驱动 |
+| `-t, --driver <DRIVER>` | 数据库驱动：`postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle`，支持 `pg`、`sqlite3`、`mssql` 等别名 |
 | `-H, --host <HOST>` | 数据库服务器地址 |
 | `-P, --port <PORT>` | 数据库端口 |
 | `-u, --user <USER>` | 数据库用户名 |
 | `-p, --password <PASSWORD>` | 数据库密码 |
 | `-d, --database <NAME>` | 数据库名，Oracle 为服务名 |
 | `--path <PATH>` | SQLite 数据库文件路径或 `:memory:` |
-| `--tls-mode <MODE>` | TLS 模式 |
+| `--tls-mode <MODE>` | TLS 模式，可用值取决于驱动，见下文 TLS 章节 |
 | `--tls-ca <FILE>` | 用于校验证书的 CA 文件 |
 | `--connect-timeout <DURATION>` | 连接超时，如 `10s`、`1m`，默认 `10s`，范围 `1s` 到 `1h` |
 | `-f, --format <FORMAT>` | 输出格式，交互模式仅支持 `table` |
@@ -270,7 +270,7 @@ sql-x [选项] -i
 | `--max-rows <N>` | 最多输出 N 行，N 必须为正整数（仅非交互模式） |
 | `--insert-table <TABLE>` | `insert` 格式的目标表，支持 `schema.table` 和带引号段（仅 `insert` 格式必填） |
 | `--insert-batch <N>` | `insert` 格式每条语句合并的行数，默认 `1`，N 必须为正整数（仅 `insert` 格式可用） |
-| `--no-pager` | 禁用交互模式的内置全屏分页查看器 |
+| `--no-pager` | 启动时禁用交互模式的内置全屏分页查看器，会话中可用 `\pager` 切换 |
 | `-h, --help` | 显示完整帮助 |
 | `--version` | 显示版本 |
 
@@ -292,7 +292,7 @@ sql-x [选项] -i
 
 `sql-x` 的连接配置只读取 `SQL_X_CONFIG`，不通过环境变量提供数据库连接参数。PostgreSQL 连接按配置显式构造，不读取 `PG*` 环境变量，也不读取 `~/.postgresql/root.crt`、`.pgpass` 或 service 文件；`tls.ca_file` 为空时使用系统根证书，`disable` 模式不加载任何 TLS 材料。其他库或运行环境可能读取自身环境变量，例如 Oracle 官方驱动运行时会读取 `ORACLE_GO_*` 等变量，它们不属于 `sql-x` 配置。
 
-完整示例见 [`sql-x.example.yaml`](sql-x.example.yaml)：
+配置示例（完整示例见 [`sql-x.example.yaml`](sql-x.example.yaml)）：
 
 ```yaml
 connections:
@@ -382,8 +382,8 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 - 输入必须是合法 UTF-8，开头的 UTF-8 BOM 会被忽略。
 - 词法扫描按目标数据库方言进行：
   - 注释：`#` 行注释仅用于 MySQL 和 MariaDB，`--` 后必须是空白的要求仅用于 MySQL 和 MariaDB；块注释嵌套用于 PostgreSQL 和 SQL Server。
-  - MySQL 和 MariaDB：`/*! ... */`、`/*M! ... */` 可执行注释按代码处理，字符串支持反斜杠转义。
-  - 其他方言：PostgreSQL 仅 `E'...'` 使用反斜杠转义并支持 dollar-quoted 字符串；Oracle 支持 `q'...'` 引用；SQL Server 和 SQLite 支持方括号标识符。
+  - MySQL 和 MariaDB：`/*! ... */`、`/*M! ... */` 可执行注释按代码处理，支持反引号标识符，字符串支持反斜杠转义。
+  - 其他方言：PostgreSQL 仅 `E'...'` 使用反斜杠转义并支持 dollar-quoted 字符串；Oracle 支持 `q'...'` 引用；SQL Server 和 SQLite 支持方括号标识符，SQLite 还支持反引号标识符。
 - 末尾的空白、分号和注释会被移除。开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符等结构，不会误删其中的内容。
 - 非交互模式下，SQL 参数替换在规范化和只读检查之前完成，详见“SQL 参数替换”章节。
 - 单次执行（文件、`-e`、标准输入或交互模式一次提交）只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会被拒绝。非交互模式下这些校验在建立连接前完成。
@@ -430,7 +430,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 - `\use` 和 `\connect` 都通过重新连接完成，成功建立新连接后才替换旧连接并更新提示符，失败时保留原连接。重连不会保留服务器端临时表、会话变量等会话状态。
   - `\use` 只修改本次会话的有效目标，不改配置文件，也不改变 `--allow-write` 设置。
   - `\connect` 总是使用配置文件中的完整目标，并清除此前 `\use` 的临时覆盖。
-- `--allow-write` 作用于整个会话，切换连接不会放宽或收紧只读限制，每条 SQL 仍重新执行检查。`\tables`、`\describe` 等元命令不需要 `--allow-write`。
+- `--allow-write` 作用于整个会话，切换连接不会改变该设置；未启用时每条 SQL 都会重新执行只读检查。`\tables`、`\describe` 等元命令不需要 `--allow-write`。
 - 查询类元命令的结果同样使用 `table` 格式；终端分页开启时进入查看器。状态摘要、`\conninfo`、`\help`、`\pager` 及切换提示写到 stderr。`\pager` 只影响本次会话，不改变启动参数。
 - 未知元命令会提示错误并继续，不会发送给数据库。以 `.` 开头的行不是元命令，仍按普通 SQL 输入处理。已识别的旧写法（如 `\q`、`\h`、`\l`、`\dt`）会报告“未知元命令”，并提示对应的完整命令。
 - 交互会话会复用当前连接。在 SQLite `:memory:` 中建表后，后续语句可以继续访问同一内存数据库。`\use` 切换到另一个 SQLite 文件时只打开已存在的文件（`:memory:` 除外），不会因路径拼错创建空库。
@@ -467,7 +467,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 - 中途发生数据库读取错误或写入错误时，标准输出可能已有部分内容，`json` 等格式可能不是完整文档。文件输出不会提交未完成的内容。
 - 成功执行后的状态摘要写入 stderr，例如 `返回 2 行`、`执行成功，影响 3 行`、`执行成功`。
 - `table` 和 `markdown` 中，`NULL` 显示为 `NULL`，二进制值显示为 `<N bytes>`，换行、制表符和其他控制字符会被转义。Markdown 还会转义 `|` 和 `\`。
-- `csv` 和 `tsv` 中，`NULL` 写为空字段，二进制值写为小写并带 `0x` 前缀的十六进制字符串。字段需要时按 CSV 规则加引号，换行符为 `\n`。
+- `csv` 和 `tsv` 中，`NULL` 写为空字段，二进制值写为小写并带 `0x` 前缀的十六进制字符串。字段需要时按 CSV 规则加引号，记录之间用 `\n` 换行（字段内的换行保留在带引号字段中）。
 - `json` 输出紧凑 JSON 数组，`jsonl` 每行输出一个对象。`NULL` 为 `null`，二进制值为 `"0x..."` 字符串。普通值统一按文本保存，因此数字和日期在 JSON 中也是字符串。重复列名的后续列追加 `_2`、`_3` 等后缀。
 - 空结果集仍保留结构：`table`、`csv`、`tsv`、`markdown` 保留表头，`json` 输出 `[]`，`jsonl` 和 `insert` 不输出内容。不返回行集的语句（如 `INSERT`、`UPDATE`、DDL）不产生 stdout 输出，只在 stderr 报告状态及受影响行数（若有）。
 
@@ -484,25 +484,26 @@ INSERT INTO "public"."users" ("id", "name") VALUES (1, 'Alice'), (2, 'Bob');
 - 标识符按目标方言引用：`postgres`、`sqlite`、`oracle` 使用双引号并双写内部双引号；`mysql`、`mariadb` 使用反引号并双写内部反引号；`sqlserver` 使用方括号并把内部 `]` 写成 `]]`。列名同样按此规则引用。
 - 非 NULL 普通值（`KindText`）按查询结果的列类型元数据决定字面量形式。`NULL` 输出 `NULL`，行的单元格少于列数时缺失列按 `NULL` 处理。
 - 数值列和布尔列按目标方言与源结果列的数据库类型名输出不带引号的字面量：
-  - 数值类型：`postgres` 支持 `SMALLINT`、`INTEGER`、`INT`、`INT2`、`INT4`、`INT8`、`BIGINT`、`SERIAL` 系列（`SERIAL`、`BIGSERIAL`、`SMALLSERIAL`、`SERIAL2`、`SERIAL4`、`SERIAL8`）、`NUMERIC`、`DECIMAL`、`REAL`、`FLOAT4`、`FLOAT8`、`DOUBLE PRECISION`、`MONEY`；`mysql`、`mariadb` 支持 `TINYINT`、`SMALLINT`、`MEDIUMINT`、`INT`、`INTEGER`、`BIGINT`、`DECIMAL`、`NUMERIC`、`FLOAT`、`DOUBLE`、`REAL`；`sqlite` 支持声明类型 `INTEGER`、`INT`、`SMALLINT`、`BIGINT`、`TINYINT`、`MEDIUMINT`、`REAL`、`DOUBLE`、`FLOAT`、`NUMERIC`、`DECIMAL`；`sqlserver` 支持 `BIGINT`、`INT`、`SMALLINT`、`TINYINT`、`DECIMAL`、`NUMERIC`、`MONEY`、`SMALLMONEY`、`FLOAT`、`REAL`；`oracle` 支持 `NUMBER`、`DECIMAL`、`FLOAT`、`BINARY_FLOAT`、`BINARY_DOUBLE`、`INTEGER`。文本值符合可选正负号、整数或小数、科学计数法时输出原样数字；空串、`NaN`、`Infinity` 或包含其他字符时回退为字符串字面量。
+  - 数值类型按方言识别：`postgres` 支持 `SMALLINT`、`INTEGER`、`INT`、`INT2`、`INT4`、`INT8`、`BIGINT`、`SERIAL` 系列（`SERIAL`、`BIGSERIAL`、`SMALLSERIAL`、`SERIAL2`、`SERIAL4`、`SERIAL8`）、`NUMERIC`、`DECIMAL`、`REAL`、`FLOAT4`、`FLOAT8`、`DOUBLE PRECISION`、`MONEY`；`mysql`、`mariadb` 支持 `TINYINT`、`SMALLINT`、`MEDIUMINT`、`INT`、`INTEGER`、`BIGINT`、`DECIMAL`、`NUMERIC`、`FLOAT`、`DOUBLE`、`REAL`；`sqlite` 支持声明类型 `INTEGER`、`INT`、`SMALLINT`、`BIGINT`、`TINYINT`、`MEDIUMINT`、`REAL`、`DOUBLE`、`FLOAT`、`NUMERIC`、`DECIMAL`；`sqlserver` 支持 `BIGINT`、`INT`、`SMALLINT`、`TINYINT`、`DECIMAL`、`NUMERIC`、`MONEY`、`SMALLMONEY`、`FLOAT`、`REAL`；`oracle` 支持 `NUMBER`、`DECIMAL`、`FLOAT`、`BINARY_FLOAT`、`BINARY_DOUBLE`、`INTEGER`。
+  - 数值文本需符合可选正负号、整数或小数、科学计数法，才输出为不带引号的数字；空串、`NaN`、`Infinity` 或包含其他字符时回退为字符串字面量。
   - 布尔类型：`postgres`、`mysql`、`mariadb` 的 `BOOL`、`BOOLEAN` 按 `true`/`TRUE`/`t`/`1` 和 `false`/`FALSE`/`f`/`0` 识别，输出 `TRUE` 或 `FALSE`；`sqlserver` 的 `BIT` 按同样规则识别，输出 `1` 或 `0`；无法识别时回退为字符串字面量。`sqlite` 和 `oracle` 暂不按布尔类型处理。
   - 其他类型（文本、日期时间、UUID、JSON 等）或类型名为空（例如表达式列、驱动未提供类型名）时保持字符串字面量，数值文本也会加引号。字符串回退依赖目标列的隐式转换，仍可用于跨库导入。
 - 文本转义规则：
 
   | 驱动/方言 | 文本字面量规则 |
   | --- | --- |
-  | `postgres` | 单引号双写；值含反斜杠时改用 `E'...'`，并转义反斜杠和控制字符，不依赖 `standard_conforming_strings`。文本值含 NUL 字节（`0x00`）时报错并说明行号和列名，不输出坏 SQL |
-  | `mysql`、`mariadb` | 单引号双写，反斜杠转义为 `\\`，控制字符转义为 `\n`、`\r`、`\0`、`\Z`、`\t`、`\b` 等（包含 NUL 字节） |
-  | `sqlite`、`oracle` | 只把单引号双写。文本值含 NUL 字节时报错，不输出坏 SQL |
-  | `sqlserver` | 单引号双写；值含非 ASCII 字符时加 `N` 前缀。文本值含 NUL 字节时报错，不输出坏 SQL |
+  | `postgres` | 单引号双写；值含反斜杠时改用 `E'...'`，并转义反斜杠和控制字符，不依赖 `standard_conforming_strings` |
+  | `mysql`、`mariadb` | 单引号双写，反斜杠转义为 `\\`，控制字符转义为 `\n`、`\r`、`\0`、`\Z`、`\t`、`\b` 等 |
+  | `sqlite`、`oracle` | 只把单引号双写 |
+  | `sqlserver` | 单引号双写；值含非 ASCII 字符时加 `N` 前缀 |
 
+- 文本值含 NUL 字节（`0x00`）时，`mysql`、`mariadb` 转义为 `\0`，其他方言返回带行号和列名的错误，不输出坏 SQL。
 - 二进制值（`KindBinary`）按方言输出：`postgres` 为 `'\x<小写十六进制>'::bytea`，`mysql`、`mariadb` 和 `sqlite` 为 `X'<大写十六进制>'`，`sqlserver` 为 `0x<大写十六进制>`，`oracle` 为 `HEXTORAW('<大写十六进制>')`。
 - 结果集中存在重复列名时开始写出前报错，并提示在查询中使用 `AS` 为列起别名。MySQL、MariaDB、SQLite 和 SQL Server 的列名不区分大小写，仅大小写不同的列名也会被视为重复；PostgreSQL 和 Oracle 的带引号列名区分大小写。空结果集和无行集不写任何输出。`--output`、`--output -` 和 `--max-rows` 对 `insert` 正常生效，`--no-header` 不能与 `insert` 一起使用，交互模式也不支持 `insert`。
 - 已知限制：
   - 列类型元数据由数据库驱动按查询结果提供。类型名为空（如表达式列）或不在上述数值、布尔列表中的类型按字符串字面量输出，依赖目标列类型转换回原值；例如 `Oracle` 的 `DATE` 文本转换受 `NLS_DATE_FORMAT` 等 NLS 参数影响。
   - 部分数据库会把别名类型归一化为底层类型，例如 MySQL/MariaDB 的 `BOOL`/`BOOLEAN` 通常由驱动报告为 `TINYINT`，此时按数值列输出 `1`/`0`，目标列仍可正常还原。
   - MySQL/MariaDB 在服务器启用 `NO_BACKSLASH_ESCAPES` 时，生成的反斜杠转义可能被按字面处理，导致数据与预期不一致。
-  - PostgreSQL 文本值不能包含 NUL 字节，遇到时会返回错误而不是生成无法执行的 SQL。除 MySQL/MariaDB 会转义为 `\0` 外，其他方言遇到 NUL 字节都会报错。
 
 ## 实现说明与限制
 
