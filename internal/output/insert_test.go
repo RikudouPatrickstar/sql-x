@@ -67,6 +67,12 @@ func TestInsertTableNameParsingAndRequoting(t *testing.T) {
 		{"方括号内点", sqlscan.DialectSQLServer, "[my.schema].[dbo].[a]]b]", `[my.schema].[dbo].[a]]b]`},
 		{"MySQL 重引双引号段", sqlscan.DialectMySQL, `"weird""name".t`, "`weird\"name`.`t`"},
 		{"SQL Server 重引双引号段", sqlscan.DialectSQLServer, `public."my.table"`, `[public].[my.table]`},
+		{"postgres 未加引号折叠小写", sqlscan.DialectPostgres, "Public.Users", `"public"."users"`},
+		{"postgres 加引号保留大小写", sqlscan.DialectPostgres, `"Public"."Users"`, `"Public"."Users"`},
+		{"oracle 未加引号折叠大写", sqlscan.DialectOracle, "dest", `"DEST"`},
+		{"oracle 方案与表折叠大写", sqlscan.DialectOracle, "app.dest", `"APP"."DEST"`},
+		{"oracle 加引号保留大小写", sqlscan.DialectOracle, `"dest"`, `"dest"`},
+		{"mysql 未加引号保留大小写", sqlscan.DialectMySQL, "MyTable", "`MyTable`"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {

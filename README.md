@@ -479,7 +479,7 @@ INSERT INTO "public"."users" ("id", "name") VALUES (1, 'Alice');
 INSERT INTO "public"."users" ("id", "name") VALUES (1, 'Alice'), (2, 'Bob');
 ```
 
-- 目标表名由 `--insert-table` 指定，按点拆分为多个段，支持 `public.users`、`` `my schema`.users ``、`public."my.table"`、`[dbo].[users]` 等写法。带双引号、反引号或方括号包裹的段内可以包含点和成对转义引号，去掉原有引号后按目标方言重新引用。
+- 目标表名由 `--insert-table` 指定，按点拆分为多个段，支持 `public.users`、`` `my schema`.users ``、`public."my.table"`、`[dbo].[users]` 等写法。带双引号、反引号或方括号包裹的段内可以包含点和成对转义引号，去掉原有引号后按目标方言重新引用。未加引号的段按方言的标识符规则折叠大小写：`postgres` 折叠为小写，`oracle` 折叠为大写，其他方言保持原样；加引号的段保留原大小写。
 - 标识符按目标方言引用：`postgres`、`sqlite`、`oracle` 使用双引号并双写内部双引号；`mysql`、`mariadb` 使用反引号并双写内部反引号；`sqlserver` 使用方括号并把内部 `]` 写成 `]]`。列名同样按此规则引用。
 - 非 NULL 普通值（`KindText`）按查询结果的列类型元数据决定字面量形式。`NULL` 输出 `NULL`，行的单元格少于列数时缺失列按 `NULL` 处理。
 - 数值列和布尔列按目标方言与源结果列的数据库类型名输出不带引号的字面量：

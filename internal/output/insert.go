@@ -162,10 +162,21 @@ func quoteIdentifier(dialect sqlscan.Dialect, identifier string) (string, error)
 	}
 }
 
-func quoteQualifiedIdentifier(dialect sqlscan.Dialect, segments []string) (string, error) {
+// qualifiedSegment 是表名中的一个标识符段。quoted 表示输入中的段是否用引号
+// 包裹，未加引号的段在引用前按方言折叠大小写。
+type qualifiedSegment struct {
+	name   string
+	quoted bool
+}
+
+func quoteQualifiedIdentifier(dialect sqlscan.Dialect, segments []qualifiedSegment) (string, error) {
 	quoted := make([]string, len(segments))
 	for i, segment := range segments {
-		value, err := quoteIdentifier(dialect, segment)
+		name := segment.name
+		if !segment.quoted {
+			name = foldUnquotedIdentifier(dialect, name)
+		}
+		value, err := quoteIdentifier(dialect, name)
 		if err != nil {
 			return "", err
 		}
@@ -174,16 +185,29 @@ func quoteQualifiedIdentifier(dialect sqlscan.Dialect, segments []string) (strin
 	return strings.Join(quoted, "."), nil
 }
 
+// foldUnquotedIdentifier 按方言的未加引号标识符大小写规则折叠名称：PostgreSQL
+// 折叠为小写，Oracle 折叠为大写，其他方言保持原样。
+func foldUnquotedIdentifier(dialect sqlscan.Dialect, name string) string {
+	switch dialect {
+	case sqlscan.DialectPostgres:
+		return strings.ToLower(name)
+	case sqlscan.DialectOracle:
+		return strings.ToUpper(name)
+	default:
+		return name
+	}
+}
+
 // parseQualifiedIdentifier 按点拆分表名，支持双引号、反引号和方括号包裹的
 // 段。带引号段内的点和成对引号不会作为分隔符处理，去掉原有引号后由目标
-// 方言重新引用。
-func parseQualifiedIdentifier(raw string) ([]string, error) {
+// 方言重新引用。返回值记录每段是否带引号，供引用时决定是否折叠大小写。
+func parseQualifiedIdentifier(raw string) ([]qualifiedSegment, error) {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return nil, fmt.Errorf("表名不能为空")
 	}
 
-	var segments []string
+	var segments []qualifiedSegment
 	for i := 0; ; {
 		i = skipIdentifierSpace(text, i)
 		if i >= len(text) {
@@ -192,13 +216,16 @@ func parseQualifiedIdentifier(raw string) ([]string, error) {
 
 		var (
 			segment string
+			quoted  bool
 			err     error
 		)
 		switch text[i] {
 		case '"', '`':
 			segment, i, err = readQuotedIdentifier(text, i, text[i])
+			quoted = true
 		case '[':
 			segment, i, err = readBracketedIdentifier(text, i)
+			quoted = true
 		default:
 			segment, i, err = readUnquotedIdentifier(text, i)
 		}
@@ -208,7 +235,7 @@ func parseQualifiedIdentifier(raw string) ([]string, error) {
 		if segment == "" {
 			return nil, fmt.Errorf("表名 %q 包含空标识符", raw)
 		}
-		segments = append(segments, segment)
+		segments = append(segments, qualifiedSegment{name: segment, quoted: quoted})
 
 		i = skipIdentifierSpace(text, i)
 		if i >= len(text) {
