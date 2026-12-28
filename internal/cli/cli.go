@@ -110,10 +110,15 @@ func HelpText() string {
 
 INSERT 输出：
   insert 格式按查询结果生成 INSERT 语句，始终显式写出列清单，每条语句以
-  分号加换行结束。所有非 NULL 文本值都按字符串字面量输出，不读取列类型
-  元数据；NULL 输出 NULL。空结果集和无行集不输出任何内容。结果存在重复
-  列名时会报错并提示在查询中使用 AS 起别名；行的单元格不足时缺失列按
-  NULL 处理。
+  分号加换行结束。数值列和布尔列按目标方言输出不带引号的字面量，其他
+  类型或类型名未知时按字符串字面量输出；NULL 输出 NULL。空结果集和无行集
+  不输出任何内容。结果存在重复列名时会报错并提示在查询中使用 AS 起别名；
+  行的单元格不足时缺失列按 NULL 处理。
+  数值列：postgres、mysql、mariadb、sqlite、sqlserver、oracle 的常见
+  整数、小数和浮点类型在文本符合数值格式时输出原样数字，否则回退为字符
+  串字面量。布尔列：postgres、mysql、mariadb 的 BOOL/BOOLEAN 输出
+  TRUE/FALSE，sqlserver 的 BIT 输出 1/0，无法识别时回退为字符串字面量；
+  sqlite 和 oracle 暂不按布尔类型处理。
   标识符引用：postgres、sqlite、oracle 使用双引号，mysql、mariadb 使用
   反引号，sqlserver 使用方括号；--insert-table 支持 schema.table 和带
   引号、反引号或方括号的段，段内可以包含点。
@@ -123,10 +128,10 @@ INSERT 输出：
   双写单引号，含非 ASCII 字符时加 N 前缀。
   二进制字面量：postgres 为 '\x...'::bytea，mysql、mariadb、sqlite 为
   X'...'，sqlserver 为 0x...，oracle 为 HEXTORAW('...')。
-  已知限制：所有文本都按字符串字面量输出，数值和日期依赖目标列类型转换。
-  MySQL 服务器启用 NO_BACKSLASH_ESCAPES 时反斜杠转义可能失效；Oracle
-  DATE 的文本转换受 NLS 参数影响；postgres 文本值包含 NUL 字节时会返回
-  错误且不输出该行 SQL。
+  已知限制：类型名为空（例如表达式列）或不在支持列表时按字符串字面量输出，
+  依赖目标列隐式转换，仍可用于跨库导入；MySQL 服务器启用 NO_BACKSLASH_ESCAPES
+  时反斜杠转义可能失效；Oracle DATE 的文本转换受 NLS 参数影响；postgres
+  文本值包含 NUL 字节时会返回错误且不输出该行 SQL。
 
 连接与配置：
   -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找（需配合 --connection）

@@ -475,13 +475,17 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 `--format insert --insert-table <TABLE>` 按查询结果生成 INSERT 语句，始终显式写出列清单，每条语句以分号加换行结束。`--insert-batch N` 默认是 `1`，大于 `1` 时每 N 行合并为一条多行 VALUES 语句，最后不足 N 行的部分单独成条：
 
 ```sql
-INSERT INTO "public"."users" ("id", "name") VALUES ('1', 'Alice');
-INSERT INTO "public"."users" ("id", "name") VALUES ('1', 'Alice'), ('2', 'Bob');
+INSERT INTO "public"."users" ("id", "name") VALUES (1, 'Alice');
+INSERT INTO "public"."users" ("id", "name") VALUES (1, 'Alice'), (2, 'Bob');
 ```
 
 - 目标表名由 `--insert-table` 指定，按点拆分为多个段，支持 `public.users`、`` `my schema`.users ``、`public."my.table"`、`[dbo].[users]` 等写法。带双引号、反引号或方括号包裹的段内可以包含点和成对转义引号，去掉原有引号后按目标方言重新引用。
 - 标识符按目标方言引用：`postgres`、`sqlite`、`oracle` 使用双引号并双写内部双引号；`mysql`、`mariadb` 使用反引号并双写内部反引号；`sqlserver` 使用方括号并把内部 `]` 写成 `]]`。列名同样按此规则引用。
-- 所有非 NULL 普通值（`KindText`，包括数字、日期和 JSON 文本）都按字符串字面量输出，不读取列类型元数据。`NULL` 输出 `NULL`，行的单元格少于列数时缺失列按 `NULL` 处理。
+- 非 NULL 普通值（`KindText`）按查询结果的列类型元数据决定字面量形式。`NULL` 输出 `NULL`，行的单元格少于列数时缺失列按 `NULL` 处理。
+- 数值列和布尔列按目标方言与源结果列的数据库类型名输出不带引号的字面量：
+  - 数值类型：`postgres` 支持 `SMALLINT`、`INTEGER`、`INT`、`INT2`、`INT4`、`INT8`、`BIGINT`、`SERIAL` 系列（`SERIAL`、`BIGSERIAL`、`SMALLSERIAL`、`SERIAL2`、`SERIAL4`、`SERIAL8`）、`NUMERIC`、`DECIMAL`、`REAL`、`FLOAT4`、`FLOAT8`、`DOUBLE PRECISION`、`MONEY`；`mysql`、`mariadb` 支持 `TINYINT`、`SMALLINT`、`MEDIUMINT`、`INT`、`INTEGER`、`BIGINT`、`DECIMAL`、`NUMERIC`、`FLOAT`、`DOUBLE`、`REAL`；`sqlite` 支持声明类型 `INTEGER`、`INT`、`SMALLINT`、`BIGINT`、`TINYINT`、`MEDIUMINT`、`REAL`、`DOUBLE`、`FLOAT`、`NUMERIC`、`DECIMAL`；`sqlserver` 支持 `BIGINT`、`INT`、`SMALLINT`、`TINYINT`、`DECIMAL`、`NUMERIC`、`MONEY`、`SMALLMONEY`、`FLOAT`、`REAL`；`oracle` 支持 `NUMBER`、`DECIMAL`、`FLOAT`、`BINARY_FLOAT`、`BINARY_DOUBLE`、`INTEGER`。文本值符合可选正负号、整数或小数、科学计数法时输出原样数字；空串、`NaN`、`Infinity` 或包含其他字符时回退为字符串字面量。
+  - 布尔类型：`postgres`、`mysql`、`mariadb` 的 `BOOL`、`BOOLEAN` 按 `true`/`TRUE`/`t`/`1` 和 `false`/`FALSE`/`f`/`0` 识别，输出 `TRUE` 或 `FALSE`；`sqlserver` 的 `BIT` 按同样规则识别，输出 `1` 或 `0`；无法识别时回退为字符串字面量。`sqlite` 和 `oracle` 暂不按布尔类型处理。
+  - 其他类型（文本、日期时间、UUID、JSON 等）或类型名为空（例如表达式列、驱动未提供类型名）时保持字符串字面量，数值文本也会加引号。字符串回退依赖目标列的隐式转换，仍可用于跨库导入。
 - 文本转义规则：
 
   | 驱动/方言 | 文本字面量规则 |
@@ -494,7 +498,8 @@ INSERT INTO "public"."users" ("id", "name") VALUES ('1', 'Alice'), ('2', 'Bob');
 - 二进制值（`KindBinary`）按方言输出：`postgres` 为 `'\x<小写十六进制>'::bytea`，`mysql`、`mariadb` 和 `sqlite` 为 `X'<大写十六进制>'`，`sqlserver` 为 `0x<大写十六进制>`，`oracle` 为 `HEXTORAW('<大写十六进制>')`。
 - 结果集中存在重复列名时开始写出前报错，并提示在查询中使用 `AS` 为列起别名。空结果集和无行集不写任何输出。`--output`、`--output -` 和 `--max-rows` 对 `insert` 正常生效，`--no-header` 不能与 `insert` 一起使用，交互模式也不支持 `insert`。
 - 已知限制：
-  - 所有普通值都按文本字符串字面量输出，目标列类型需要能够把字符串转换回原值；例如 `Oracle` 的 `DATE` 文本转换受 `NLS_DATE_FORMAT` 等 NLS 参数影响。
+  - 列类型元数据由数据库驱动按查询结果提供。类型名为空（如表达式列）或不在上述数值、布尔列表中的类型按字符串字面量输出，依赖目标列类型转换回原值；例如 `Oracle` 的 `DATE` 文本转换受 `NLS_DATE_FORMAT` 等 NLS 参数影响。
+  - 部分数据库会把别名类型归一化为底层类型，例如 MySQL/MariaDB 的 `BOOL`/`BOOLEAN` 通常由驱动报告为 `TINYINT`，此时按数值列输出 `1`/`0`，目标列仍可正常还原。
   - MySQL/MariaDB 在服务器启用 `NO_BACKSLASH_ESCAPES` 时，生成的反斜杠转义可能被按字面处理，导致数据与预期不一致。
   - PostgreSQL 文本值不能包含 NUL 字节，遇到时会返回错误而不是生成无法执行的 SQL。
 
