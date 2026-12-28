@@ -165,6 +165,10 @@ INSERT 输出：
   -h, --help                       显示帮助
       --version                    显示版本信息
 
+退出码：
+  0 成功或显示帮助、版本，1 运行时错误（SQL、配置、连接、执行或写入失败），
+  2 命令行用法错误（含命令行选项取值非法）。
+
 配置文件：
   查找顺序为 --config、环境变量 SQL_X_CONFIG、可执行文件同级 sql-x.yaml、
   用户主目录 .sql-x.yaml、Unix 系统 /etc/sql-x/config.yaml。只加载第一个
@@ -288,8 +292,32 @@ func Parse(args []string) (*Options, error) {
 		if err != nil {
 			return nil, fmt.Errorf("--connect-timeout 的值无效：%q 应为带单位的时长，例如 10s 或 1m", timeoutRaw)
 		}
+		// 0 表示清除从配置继承的超时值，不按范围错误处理。
+		if timeout != 0 && (timeout < config.MinConnectTimeout || timeout > config.MaxConnectTimeout) {
+			return nil, fmt.Errorf(
+				"--connect-timeout 的值无效：连接超时必须在 %s 到 %s 之间，当前为 %s",
+				config.MinConnectTimeout, config.MaxConnectTimeout, timeout,
+			)
+		}
 		opts.ConnectTimeout = timeout
 		opts.TimeoutSet = true
+	}
+
+	// 命令行直接传入的驱动、端口、TLS 模式和连接超时属于选项取值校验，
+	// 在这里报错以便由调用方归为用法错误并返回退出码 2。配置文件和驱动能力
+	// 相关的语义校验仍由配置解析层负责。
+	if opts.DriverSet {
+		if _, err := config.ParseDriver(opts.Driver); err != nil {
+			return nil, fmt.Errorf("--driver 的值无效：%w", err)
+		}
+	}
+	if opts.PortSet && opts.Port != 0 && (opts.Port < 1 || opts.Port > 65535) {
+		return nil, fmt.Errorf("--port 的值无效：端口必须在 1 到 65535 之间，当前为 %d", opts.Port)
+	}
+	if opts.TLSModeSet && strings.TrimSpace(opts.TLSMode) != "" {
+		if _, err := config.ParseTLSMode(opts.TLSMode); err != nil {
+			return nil, fmt.Errorf("--tls-mode 的值无效：%w", err)
+		}
 	}
 
 	positionals := fs.Args()

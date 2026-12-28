@@ -72,6 +72,11 @@ func TestHelpVersionAndUsageErrors(t *testing.T) {
 		{[]string{"-e", "SELECT 1", "--unknown"}, "解析命令行参数失败"},
 		{[]string{"-e", "SELECT 1"}, "必须指定数据库连接"},
 		{[]string{"-e", "SELECT 1", "--config", "x.yaml"}, "--config 只能与 --connection 同时使用"},
+		{[]string{"-e", "SELECT 1", "--driver", "nope"}, "--driver 的值无效"},
+		{[]string{"-e", "SELECT 1", "--driver", "postgres", "--user", "x", "--database", "x", "--port", "70000"}, "--port 的值无效"},
+		{[]string{"-e", "SELECT 1", "--driver", "postgres", "--user", "x", "--database", "x", "--tls-mode", "sometimes"}, "--tls-mode 的值无效"},
+		{[]string{"-e", "SELECT 1", "--driver", "postgres", "--user", "x", "--database", "x", "--connect-timeout", "500ms"}, "--connect-timeout 的值无效"},
+		{[]string{"-e", "SELECT 1", "--driver", "postgres", "--user", "x", "--database", "x", "--connect-timeout", "2h"}, "--connect-timeout 的值无效"},
 	}
 	for _, tt := range usageCases {
 		got := runTest(t, tt.args, "", nil, nil)
@@ -81,6 +86,137 @@ func TestHelpVersionAndUsageErrors(t *testing.T) {
 		if got.stdout != "" || !strings.Contains(got.stderr, "错误：") || !strings.Contains(got.stderr, tt.contains) || !strings.Contains(got.stderr, "sql-x --help") {
 			t.Errorf("参数 %v 的错误输出不符合预期：%+v", tt.args, got)
 		}
+	}
+}
+
+func TestCLIOptionValueErrorsAndConfigErrorsHaveDistinctExitCodes(t *testing.T) {
+	t.Parallel()
+
+	// 命令行取值非法返回退出码 2，stderr 包含错误文案和帮助提示。
+	cliCases := []struct {
+		args     []string
+		contains []string
+	}{
+		{
+			[]string{"-e", "SELECT 1", "--driver", "nope"},
+			[]string{"--driver 的值无效", "未知的数据库驱动"},
+		},
+		{
+			[]string{"-e", "SELECT 1", "--driver", "postgres", "--user", "x", "--database", "x", "--port", "70000"},
+			[]string{"--port 的值无效", "端口必须在 1 到 65535 之间"},
+		},
+		{
+			[]string{"-e", "SELECT 1", "--driver", "postgres", "--user", "x", "--database", "x", "--tls-mode", "sometimes"},
+			[]string{"--tls-mode 的值无效", "未知的 TLS 模式"},
+		},
+		{
+			[]string{"-e", "SELECT 1", "--driver", "postgres", "--user", "x", "--database", "x", "--connect-timeout", "500ms"},
+			[]string{"--connect-timeout 的值无效", "连接超时必须在"},
+		},
+		{
+			[]string{"-e", "SELECT 1", "--driver", "postgres", "--user", "x", "--database", "x", "--connect-timeout", "2h"},
+			[]string{"--connect-timeout 的值无效", "连接超时必须在"},
+		},
+	}
+	for _, tt := range cliCases {
+		got := runTest(t, tt.args, "", nil, nil)
+		if got.code != ExitUsage || got.stdout != "" {
+			t.Errorf("参数 %v 应返回用法错误：%+v", tt.args, got)
+			continue
+		}
+		if !strings.HasPrefix(got.stderr, "错误：") || !strings.Contains(got.stderr, "使用 sql-x --help 查看用法。") {
+			t.Errorf("参数 %v 的错误输出缺少前缀或帮助提示：%q", tt.args, got.stderr)
+		}
+		for _, want := range tt.contains {
+			if !strings.Contains(got.stderr, want) {
+				t.Errorf("参数 %v 的错误输出缺少 %q：%q", tt.args, want, got.stderr)
+			}
+		}
+	}
+
+	// TLS 模式取值合法但驱动不支持时仍属于配置或语义错误，返回退出码 1。
+	semanticCases := []struct {
+		args     []string
+		contains string
+	}{
+		{
+			[]string{"-e", "SELECT 1", "--driver", "sqlite", "--path", ":memory:", "--tls-mode", "disable"},
+			"sqlite 不支持",
+		},
+		{
+			[]string{"-e", "SELECT 1", "--driver", "sqlserver", "--user", "x", "--database", "x", "--tls-mode", "allow"},
+			"不支持 tls.mode",
+		},
+	}
+	for _, tt := range semanticCases {
+		got := runTest(t, tt.args, "", nil, nil)
+		if got.code != ExitFailure || got.stdout != "" || !strings.Contains(got.stderr, tt.contains) {
+			t.Errorf("参数 %v 应返回运行时错误且包含 %q：%+v", tt.args, tt.contains, got)
+		}
+		if strings.Contains(got.stderr, "使用 sql-x --help 查看用法。") {
+			t.Errorf("语义错误不应附带用法帮助提示：%q", got.stderr)
+		}
+	}
+
+	// 配置文件中的非法值、缺失必填项仍返回退出码 1。
+	dir := t.TempDir()
+	configCases := []struct {
+		name     string
+		content  string
+		contains string
+	}{
+		{
+			"未知驱动",
+			"connections:\n  dev:\n    driver: nope\n",
+			"解析配置文件",
+		},
+		{
+			"未知 TLS 模式",
+			"connections:\n  dev:\n    driver: postgres\n    user: u\n    database: d\n    tls:\n      mode: sometimes\n",
+			"解析配置文件",
+		},
+		{
+			"端口超范围",
+			"connections:\n  dev:\n    driver: postgres\n    user: u\n    database: d\n    port: 70000\n",
+			"端口必须在 1 到 65535 之间",
+		},
+		{
+			"超时超范围",
+			"connections:\n  dev:\n    driver: postgres\n    user: u\n    database: d\n    connect_timeout: 2h\n",
+			"连接超时必须在",
+		},
+		{
+			"缺少必填项",
+			"connections:\n  dev:\n    driver: postgres\n    database: d\n",
+			"缺少必填项 user",
+		},
+	}
+	for _, tt := range configCases {
+		configPath := filepath.Join(dir, tt.name+".yaml")
+		if err := os.WriteFile(configPath, []byte(tt.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := runTest(t, []string{"-e", "SELECT 1", "--config", configPath, "--connection", "dev"}, "", nil, nil)
+		if got.code != ExitFailure || got.stdout != "" || !strings.Contains(got.stderr, tt.contains) {
+			t.Errorf("配置 %s 应返回退出码 1 且包含 %q：%+v", tt.name, tt.contains, got)
+		}
+	}
+
+	// 命令行传 0 清除从配置继承的端口和超时，仍保持文档语义。
+	// 配置中的 70000 和 2h 本身非法，若未被清除会在 SQL 只读检查前报配置错误。
+	clearConfig := filepath.Join(dir, "clear.yaml")
+	if err := os.WriteFile(clearConfig, []byte("connections:\n  dev:\n    driver: postgres\n    host: 127.0.0.1\n    port: 70000\n    user: u\n    database: d\n    connect_timeout: 2h\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleared := runTest(t, []string{
+		"-e", "DELETE FROM t", "--config", clearConfig, "--connection", "dev",
+		"--port", "0", "--connect-timeout", "0",
+	}, "", nil, nil)
+	if cleared.code != ExitFailure || !strings.Contains(cleared.stderr, "检测到写操作") {
+		t.Fatalf("命令行传 0 应清除继承的非法端口和超时并继续执行检查：%+v", cleared)
+	}
+	if strings.Contains(cleared.stderr, "端口必须") || strings.Contains(cleared.stderr, "连接超时必须") {
+		t.Fatalf("命令行传 0 后不应再报告继承值的范围错误：%q", cleared.stderr)
 	}
 }
 

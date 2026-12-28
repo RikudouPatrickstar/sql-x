@@ -273,6 +273,13 @@ func TestParseErrors(t *testing.T) {
 		{"超时缺少单位", []string{"-e", "SELECT 1", "--connect-timeout", "15"}, "--connect-timeout"},
 		{"超时格式错误", []string{"-e", "SELECT 1", "--connect-timeout=abc"}, "--connect-timeout"},
 		{"空超时", []string{"-e", "SELECT 1", "--connect-timeout="}, "--connect-timeout"},
+		{"超时小于下限", []string{"-e", "SELECT 1", "--connect-timeout", "500ms"}, "连接超时必须在"},
+		{"超时大于上限", []string{"-e", "SELECT 1", "--connect-timeout", "2h"}, "连接超时必须在"},
+		{"超时为负值", []string{"-e", "SELECT 1", "--connect-timeout", "-1s"}, "连接超时必须在"},
+		{"未知驱动", []string{"-e", "SELECT 1", "--driver", "nope"}, "--driver 的值无效"},
+		{"端口大于 65535", []string{"-e", "SELECT 1", "--driver", "postgres", "--port", "70000"}, "--port 的值无效"},
+		{"端口为负数", []string{"-e", "SELECT 1", "--driver", "postgres", "--port", "-1"}, "--port 的值无效"},
+		{"未知 TLS 模式", []string{"-e", "SELECT 1", "--driver", "postgres", "--tls-mode", "sometimes"}, "--tls-mode 的值无效"},
 		{"config 缺少 connection", []string{"-e", "SELECT 1", "--config", "x.yaml"}, "--config 只能与 --connection 同时使用"},
 		{"max-rows 为 0", []string{"-e", "SELECT 1", "--max-rows", "0"}, "--max-rows"},
 		{"max-rows 为负数", []string{"-e", "SELECT 1", "--max-rows", "-1"}, "--max-rows"},
@@ -289,6 +296,45 @@ func TestParseErrors(t *testing.T) {
 				t.Fatalf("错误信息应包含 %q，实际：%v", tt.contains, err)
 			}
 		})
+	}
+}
+
+func TestParseAcceptsDriverAliasesAndClearValues(t *testing.T) {
+	t.Parallel()
+
+	for _, driver := range []string{"postgres", "postgresql", "pg", "pgsql", "mysql", "mariadb", "maria-db", "sqlite", "sqlite3", "sqlserver", "mssql", "sql-server", "azuresql", "azure-sql", "oracle", "oracledb", "oracle-db", "ora"} {
+		if _, err := Parse([]string{"-e", "SELECT 1", "--driver", driver}); err != nil {
+			t.Errorf("--driver %q 应被接受：%v", driver, err)
+		}
+	}
+	for _, mode := range []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"} {
+		if _, err := Parse([]string{"-e", "SELECT 1", "--driver", "postgres", "--tls-mode", mode}); err != nil {
+			t.Errorf("--tls-mode %q 应被接受：%v", mode, err)
+		}
+	}
+
+	// 空 TLS 模式、端口 0 和超时 0 用于清除从配置继承的值，不能被当作非法值。
+	opts, err := Parse([]string{
+		"-e", "SELECT 1", "--driver", "postgres",
+		"--port", "0", "--tls-mode", "", "--connect-timeout", "0",
+	})
+	if err != nil {
+		t.Fatalf("清除继承值的选项应被接受：%v", err)
+	}
+	if !opts.PortSet || opts.Port != 0 || !opts.TLSModeSet || opts.TLSMode != "" || !opts.TimeoutSet || opts.ConnectTimeout != 0 {
+		t.Fatalf("清除继承值的选项解析不符合预期：%+v", opts)
+	}
+
+	// 范围边界值应被接受。
+	for _, args := range [][]string{
+		{"-e", "SELECT 1", "--driver", "postgres", "--port", "1"},
+		{"-e", "SELECT 1", "--driver", "postgres", "--port", "65535"},
+		{"-e", "SELECT 1", "--driver", "postgres", "--connect-timeout", "1s"},
+		{"-e", "SELECT 1", "--driver", "postgres", "--connect-timeout", "1h"},
+	} {
+		if _, err := Parse(args); err != nil {
+			t.Errorf("参数 %v 应被接受：%v", args, err)
+		}
 	}
 }
 
