@@ -7,6 +7,7 @@
 - 纯 Go 实现，可用 `CGO_ENABLED=0` 构建单二进制。SQLite 和 Oracle 不依赖外部客户端库。
 - 支持 `postgres`、`mysql`、`mariadb`、`sqlite`、`sqlserver`、`oracle` 六种驱动。
 - SQL 可来自文件、标准输入（`-`）、`-e/--execute`，或通过 `-i/--interactive` 进入交互式会话（未提供 SQL 且标准输入是终端时自动进入）。
+- 支持用 `--param NAME=VALUE` 替换 SQL 中的 `${NAME}` 占位符（仅非交互模式）。
 - 默认只读，`INSERT`、`UPDATE`、`DELETE`、DDL 等写操作必须显式传入 `--allow-write`。
 - 终端默认显示 `table` 表格，交互模式固定使用 `table`；导出支持 `csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）和 `markdown`。非交互导出逐行流式输出，可用 `--max-rows` 限制行数。
 - 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
@@ -43,8 +44,8 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o sql-x
 # 不使用配置文件，直接连接 SQLite 内存数据库
 sql-x -e "SELECT 1 AS n" --driver sqlite --path :memory:
 
-# 使用配置文件中的命名连接
-sql-x report.sql --connection prod --format csv > result.csv
+# 使用配置文件中的命名连接，并传入 SQL 参数
+sql-x report.sql --connection prod --param id=1 --format csv > result.csv
 
 # 从标准输入读取 SQL
 cat query.sql | sql-x - --connection prod --format jsonl
@@ -87,6 +88,32 @@ cat query.sql | sql-x - --connection prod
 # 进入交互模式
 sql-x -i --connection prod
 ```
+
+### SQL 参数替换
+
+SQL 文件中可使用 `${NAME}` 占位符，通过可重复的 `--param NAME=VALUE` 传入参数，支持 SQL 文件、标准输入和 `-e`。
+
+```bash
+# 字符串外原样插入，适合数值、SQL 片段或列名
+sql-x report.sql --connection prod --param id=1 --param limit=10
+
+# 字符串内按方言转义，参数值为 O'Brien 时生成 'O''Brien'
+sql-x -e "SELECT * FROM users WHERE name = '${name}'" --connection prod --param "name=O'Brien"
+
+# 带引号标识符内同样转义
+sql-x -e 'SELECT "${col}" FROM t' --connection prod --param 'col=user"name'
+
+# 标准输入同样支持
+cat query.sql | sql-x - --connection prod --param id=1
+```
+
+- 参数名区分大小写，只能包含 ASCII 字母、数字和下划线，且不能以数字开头。
+- 参数值只替换一次，不会对插入的值递归展开。
+- 字符串外的 `${NAME}` 原样替换为参数值。单引号、双引号、MySQL 反引号和 SQL Server 方括号内会按当前方言转义：引号或右侧定界符重复一次，MySQL/MariaDB 字符串和 PostgreSQL `E'...'` 中的反斜杠也会重复。
+- 注释、PostgreSQL dollar-quoted 字符串和 Oracle `q'...'` 引用内的 `${...}` 不替换，也不计入已使用参数。
+- 每个占位符都必须提供参数；传入但未在 SQL 中使用的 `--param` 会报错。缺少参数、占位符格式错误和重复参数名都会报错。
+- 参数替换在单语句校验和只读检查之前完成，替换后的最终 SQL 仍须满足这些限制。参数是文本替换，不会作为数据库绑定参数提交；请只传入可信值，需要强隔离时仍应使用只读数据库账号。
+- 交互模式不支持 `--param`。
 
 ### 输出与文件
 
@@ -183,6 +210,13 @@ sql-x -i --no-pager --connection prod
 - `sql-x -i --output out.txt --connection prod`：交互模式不支持 `--output`。
 - `sql-x -i --max-rows 10 --connection prod`：交互模式不支持 `--max-rows`。
 
+**SQL 参数**
+
+- `sql-x -e "SELECT ${id}" --param id`：`--param` 必须是 `NAME=VALUE` 格式。
+- `sql-x -e "SELECT ${id}" --connection prod`：占位符缺少参数会报错。
+- `sql-x -e "SELECT 1" --connection prod --param x=1`：传入未使用的参数会报错。
+- `sql-x -i --connection prod --param id=1`：交互模式不支持 `--param`。
+
 **只读与语句**
 
 - `sql-x -e "CREATE TABLE t (id INT)" --connection prod`：默认只读，写操作需要 `--allow-write`。
@@ -204,6 +238,7 @@ sql-x [选项] -i
 | `-e, --execute <SQL>` | 直接执行命令行 SQL |
 | `-i, --interactive` | 进入交互模式，逐条读取并执行 SQL |
 | `--allow-write` | 允许执行写操作并跳过只读检查 |
+| `--param <NAME=VALUE>` | 替换 SQL 中的 `${NAME}` 占位符，可重复指定（仅非交互模式） |
 | `-c, --config <FILE>` | 指定配置文件，需与 `--connection` 同时使用 |
 | `-n, --connection <NAME>` | 使用配置中的命名连接 |
 | `-t, --driver <DRIVER>` | 数据库驱动 |
@@ -335,6 +370,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
   - MySQL 和 MariaDB：`/*! ... */`、`/*M! ... */` 可执行注释按代码处理，字符串支持反斜杠转义。
   - 其他方言：PostgreSQL 仅 `E'...'` 使用反斜杠转义并支持 dollar-quoted 字符串；Oracle 支持 `q'...'` 引用；SQL Server 和 SQLite 支持方括号标识符。
 - 末尾的空白、分号和注释会被移除。开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符等结构，不会误删其中的内容。
+- 非交互模式下，SQL 参数替换在规范化和只读检查之前完成，详见“SQL 参数替换”章节。
 - 单次执行（文件、`-e`、标准输入或交互模式一次提交）只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会被拒绝。非交互模式下这些校验在建立连接前完成。
 - 默认只允许只读查询：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。写语句会被拒绝并提示添加 `--allow-write`；非交互模式在建立连接前检查，交互模式在每条语句执行前检查。
 - 不在白名单内的语句给出简短建议：

@@ -126,6 +126,122 @@ func TestSQLiteEndToEnd(t *testing.T) {
 	}
 }
 
+func TestSQLiteParamSubstitution(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "app.db")
+	createDatabaseFile(t, dbPath)
+	baseArgs := []string{"--driver", "sqlite", "--path", dbPath}
+
+	create := runTest(t, append([]string{
+		"-e", "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+		"--allow-write",
+	}, baseArgs...), "", nil, nil)
+	if create.code != ExitSuccess {
+		t.Fatalf("建表失败：%+v", create)
+	}
+
+	// 字符串内参数按 SQL 字面量转义，写操作仍需显式允许。
+	insert := runTest(t, append([]string{
+		"-e", "INSERT INTO users (id, name) VALUES (${id}, '${name}')",
+		"--param", "id=1",
+		"--param", "name=O'Brien",
+		"--allow-write",
+	}, baseArgs...), "", nil, nil)
+	if insert.code != ExitSuccess || insert.stderr != "执行成功，影响 1 行\n" {
+		t.Fatalf("带参数插入不符合预期：%+v", insert)
+	}
+
+	// SQL 文件输入。
+	queryPath := filepath.Join(dir, "query.sql")
+	if err := os.WriteFile(queryPath, []byte("SELECT id, name FROM users WHERE id = ${id};"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileRun := runTest(t, append([]string{
+		queryPath,
+		"--param", "id=1",
+		"--format", "csv",
+	}, baseArgs...), "", nil, nil)
+	if fileRun.code != ExitSuccess || fileRun.stdout != "id,name\n1,O'Brien\n" || fileRun.stderr != "返回 1 行\n" {
+		t.Fatalf("文件参数替换结果不符合预期：%+v", fileRun)
+	}
+
+	// 标准输入。
+	stdinRun := runTest(t, append([]string{
+		"-",
+		"--param", "name=O'Brien",
+		"--format", "csv",
+	}, baseArgs...), "SELECT id, name FROM users WHERE name = '${name}'", nil, nil)
+	if stdinRun.code != ExitSuccess || stdinRun.stdout != "id,name\n1,O'Brien\n" {
+		t.Fatalf("标准输入参数替换结果不符合预期：%+v", stdinRun)
+	}
+
+	// 缺少参数。
+	missing := runTest(t, append([]string{
+		"-e", "SELECT * FROM users WHERE id = ${id}",
+	}, baseArgs...), "", nil, nil)
+	if missing.code != ExitFailure || !strings.Contains(missing.stderr, "参数替换失败") ||
+		!strings.Contains(missing.stderr, "${id}") || !strings.Contains(missing.stderr, "--param id=<值>") {
+		t.Fatalf("缺少参数错误输出不符合预期：%+v", missing)
+	}
+
+	// 未使用参数。
+	unused := runTest(t, append([]string{
+		"-e", "SELECT 1",
+		"--param", "x=1",
+	}, baseArgs...), "", nil, nil)
+	if unused.code != ExitFailure || !strings.Contains(unused.stderr, "未在 SQL 中使用") {
+		t.Fatalf("未使用参数错误输出不符合预期：%+v", unused)
+	}
+
+	// 参数格式错误属于用法错误。
+	malformed := runTest(t, append([]string{
+		"-e", "SELECT 1",
+		"--param", "id",
+	}, baseArgs...), "", nil, nil)
+	if malformed.code != ExitUsage || !strings.Contains(malformed.stderr, "--param 的值格式无效") {
+		t.Fatalf("参数格式错误输出不符合预期：%+v", malformed)
+	}
+
+	// 交互模式不支持 --param。
+	interactive := runTest(t, append([]string{
+		"-i",
+		"--param", "id=1",
+	}, baseArgs...), "", nil, nil)
+	if interactive.code != ExitUsage || !strings.Contains(interactive.stderr, "交互模式不支持 --param") {
+		t.Fatalf("交互模式参数错误输出不符合预期：%+v", interactive)
+	}
+
+	// 参数不能用来注入多条语句。
+	inject := runTest(t, append([]string{
+		"-e", "${stmt}",
+		"--param", "stmt=SELECT 1; DROP TABLE users",
+		"--format", "csv",
+	}, baseArgs...), "", nil, nil)
+	if inject.code != ExitFailure || !strings.Contains(inject.stderr, "一次只能执行一条 SQL 语句") {
+		t.Fatalf("参数注入多条语句应被拒绝：%+v", inject)
+	}
+
+	// 参数不能绕过只读检查。
+	bypass := runTest(t, append([]string{
+		"-e", "${stmt}",
+		"--param", "stmt=DROP TABLE users",
+	}, baseArgs...), "", nil, nil)
+	if bypass.code != ExitFailure || !strings.Contains(bypass.stderr, "检测到写操作") || !strings.Contains(bypass.stderr, "--allow-write") {
+		t.Fatalf("参数中的写语句应被只读检查拒绝：%+v", bypass)
+	}
+
+	// 确认前面的写操作均未执行，表和数据仍然存在。
+	check := runTest(t, append([]string{
+		"-e", "SELECT COUNT(*) AS total FROM users",
+		"--format", "csv",
+	}, baseArgs...), "", nil, nil)
+	if check.code != ExitSuccess || check.stdout != "total\n1\n" {
+		t.Fatalf("参数注入后表数据不应被修改：%+v", check)
+	}
+}
+
 func TestSQLiteOutputFormatsAndFiles(t *testing.T) {
 	t.Parallel()
 

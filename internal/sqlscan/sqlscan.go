@@ -112,6 +112,11 @@ type ReadOnlyOptions struct {
 // Read 根据路径读取 SQL。path 为 "-" 时从 stdin 读取，否则读取对应文件。
 // 返回值已经过去除 BOM、首尾空白、末尾分号与注释等规范化处理。
 func (s *Scanner) Read(path string, stdin io.Reader) (string, error) {
+	return s.ReadWithParams(path, stdin, nil)
+}
+
+// ReadWithParams 读取 SQL 并替换其中的 ${name} 参数，再完成规范化。
+func (s *Scanner) ReadWithParams(path string, stdin io.Reader, params map[string]string) (string, error) {
 	var (
 		data []byte
 		err  error
@@ -134,7 +139,15 @@ func (s *Scanner) Read(path string, stdin io.Reader) (string, error) {
 		}
 	}
 
-	sql, err := s.Normalize(string(data))
+	rendered, err := s.Substitute(string(data), params)
+	if err != nil {
+		if path == "-" {
+			return "", fmt.Errorf("标准输入中的 SQL 参数替换失败：%w", err)
+		}
+		return "", fmt.Errorf("%s 中的 SQL 参数替换失败：%w", path, err)
+	}
+
+	sql, err := s.Normalize(rendered)
 	if err != nil {
 		if path == "-" {
 			return "", fmt.Errorf("标准输入中的 SQL 无效：%w", err)
@@ -146,10 +159,19 @@ func (s *Scanner) Read(path string, stdin io.Reader) (string, error) {
 
 // NormalizeInline 规范化命令行直接传入的 SQL。
 func (s *Scanner) NormalizeInline(raw string) (string, error) {
+	return s.NormalizeInlineWithParams(raw, nil)
+}
+
+// NormalizeInlineWithParams 替换命令行 SQL 中的 ${name} 参数并完成规范化。
+func (s *Scanner) NormalizeInlineWithParams(raw string, params map[string]string) (string, error) {
 	if !utf8.ValidString(raw) {
 		return "", fmt.Errorf("命令行指定的 SQL 不是有效的 UTF-8")
 	}
-	sql, err := s.Normalize(raw)
+	rendered, err := s.Substitute(raw, params)
+	if err != nil {
+		return "", fmt.Errorf("命令行指定的 SQL 参数替换失败：%w", err)
+	}
+	sql, err := s.Normalize(rendered)
 	if err != nil {
 		return "", fmt.Errorf("命令行指定的 SQL 无效：%w", err)
 	}

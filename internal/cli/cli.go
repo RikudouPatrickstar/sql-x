@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"sql-x/internal/config"
+	"sql-x/internal/sqlscan"
 )
 
 // Options 是解析后的命令行选项。各字段的 Set 标记用于区分“未传入”和“传入零值”，
@@ -24,6 +25,7 @@ type Options struct {
 	Interactive bool
 
 	AllowWrite bool
+	Params     map[string]string
 
 	ConfigPath    string
 	ConfigPathSet bool
@@ -94,6 +96,13 @@ func HelpText() string {
 
 执行选项：
       --allow-write                允许执行写操作并跳过只读检查（默认只读）
+      --param <NAME=VALUE>         替换 SQL 中的 ${NAME} 参数，可重复指定
+
+参数替换：
+  非交互模式下可用 --param 替换 SQL 中的 ${NAME} 占位符。字符串外按原值
+  插入，字符串和带引号标识符内会按方言转义；注释、dollar-quoted 字符串
+  和 Oracle q'...' 引用内不替换。占位符缺少参数或参数未在 SQL 中使用
+  都会报错。参数为文本替换，不会作为数据库绑定参数提交。
 
 连接与配置：
   -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找（需配合 --connection）
@@ -137,8 +146,8 @@ func HelpText() string {
   字符串，或 --port、--connect-timeout 传 0，可清除从配置继承的值。
 
 示例：
-  sql-x report.sql --connection prod --format csv
-  sql-x -e "SELECT * FROM users" --driver sqlite --path ./app.db
+  sql-x report.sql --connection prod --param id=1 --format csv
+  sql-x -e "SELECT * FROM users WHERE id = ${id}" --driver sqlite --path ./app.db --param id=1
   sql-x --interactive --connection prod
   sql-x update.sql --allow-write --connection prod
   sql-x query.sql --connection prod --host 10.0.0.8 --output result.json --format json
@@ -155,6 +164,8 @@ func Parse(args []string) (*Options, error) {
 	fs.StringVarP(&opts.Execute, "execute", "e", "", "直接执行命令行指定的 SQL")
 	fs.BoolVarP(&opts.Interactive, "interactive", "i", false, "进入交互模式")
 	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "允许执行写操作并跳过只读检查")
+	var rawParams []string
+	fs.StringArrayVar(&rawParams, "param", nil, "SQL 参数，格式 NAME=VALUE，可重复")
 
 	fs.StringVarP(&opts.ConfigPath, "config", "c", "", "配置文件路径")
 	fs.StringVarP(&opts.Connection, "connection", "n", "", "配置中的命名连接")
@@ -200,6 +211,24 @@ func Parse(args []string) (*Options, error) {
 	opts.TLSCAFileSet = fs.Changed("tls-ca")
 	opts.FormatSet = fs.Changed("format")
 	opts.OutputSet = fs.Changed("output")
+
+	if len(rawParams) > 0 {
+		params := make(map[string]string, len(rawParams))
+		for _, raw := range rawParams {
+			name, value, ok := strings.Cut(raw, "=")
+			if !ok || name == "" {
+				return nil, fmt.Errorf("--param 的值格式无效：%q，应为 NAME=VALUE", raw)
+			}
+			if !sqlscan.IsValidParamName(name) {
+				return nil, fmt.Errorf("--param 的参数名无效：%q，只能包含字母、数字和下划线，且不能以数字开头", name)
+			}
+			if _, exists := params[name]; exists {
+				return nil, fmt.Errorf("--param 重复指定了参数 %q", name)
+			}
+			params[name] = value
+		}
+		opts.Params = params
+	}
 
 	if fs.Changed("max-rows") {
 		if opts.MaxRows <= 0 {

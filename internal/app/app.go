@@ -75,6 +75,10 @@ func run(
 		fmt.Fprint(stderr, "错误：交互模式不支持 --max-rows\n使用 sql-x --help 查看用法。\n")
 		return ExitUsage
 	}
+	if interactive && len(opts.Params) > 0 {
+		fmt.Fprint(stderr, "错误：交互模式不支持 --param\n使用 sql-x --help 查看用法。\n")
+		return ExitUsage
+	}
 
 	defaultFormat := output.FormatCSV
 	if interactive || stdoutTTY {
@@ -398,12 +402,12 @@ func writeResult(result *db.Result, plan output.Plan, stdout, stderr io.Writer) 
 	return nil
 }
 
-// loadSQL 根据输入来源读取并按目标方言规范化 SQL。
+// loadSQL 根据输入来源读取、替换参数并按目标方言规范化 SQL。
 func loadSQL(opts *cli.Options, stdin io.Reader, scanner *sqlscan.Scanner) (string, error) {
 	if opts.ExecuteSet {
-		return scanner.NormalizeInline(opts.Execute)
+		return scanner.NormalizeInlineWithParams(opts.Execute, opts.Params)
 	}
-	return scanner.Read(opts.SQLFile, stdin)
+	return scanner.ReadWithParams(opts.SQLFile, stdin, opts.Params)
 }
 
 // writeOutput 把结果写入标准输出或文件；文件已存在时会被覆盖。

@@ -96,6 +96,61 @@ func TestParseNoSQLSourceIsDeferredToApp(t *testing.T) {
 	}
 }
 
+func TestParseParams(t *testing.T) {
+	t.Parallel()
+
+	opts, err := Parse([]string{
+		"-e", "SELECT 1",
+		"--param", "id=1",
+		"--param", "name=O'Brien=Jr",
+		"--param=list=a,b",
+		"--param", "empty=",
+	})
+	if err != nil {
+		t.Fatalf("Parse() 返回错误：%v", err)
+	}
+	want := map[string]string{"id": "1", "name": "O'Brien=Jr", "list": "a,b", "empty": ""}
+	if len(opts.Params) != len(want) {
+		t.Fatalf("参数数量不符合预期：%+v", opts.Params)
+	}
+	for name, value := range want {
+		if got, ok := opts.Params[name]; !ok || got != value {
+			t.Fatalf("参数 %q = %q（存在=%v），期望 %q", name, got, ok, value)
+		}
+	}
+
+	opts, err = Parse([]string{"-e", "SELECT 1"})
+	if err != nil || len(opts.Params) != 0 {
+		t.Fatalf("未传 --param 时 Params 应为空：opts=%+v err=%v", opts, err)
+	}
+}
+
+func TestParseParamErrors(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		args     []string
+		contains string
+	}{
+		{"缺少等号", []string{"-e", "SELECT 1", "--param", "id"}, "--param 的值格式无效"},
+		{"空参数名", []string{"-e", "SELECT 1", "--param", "=1"}, "--param 的值格式无效"},
+		{"参数名以数字开头", []string{"-e", "SELECT 1", "--param", "1id=1"}, "--param 的参数名无效"},
+		{"参数名含连字符", []string{"-e", "SELECT 1", "--param", "user-id=1"}, "--param 的参数名无效"},
+		{"参数名含空格", []string{"-e", "SELECT 1", "--param", "user id=1"}, "--param 的参数名无效"},
+		{"重复参数名", []string{"-e", "SELECT 1", "--param", "id=1", "--param", "id=2"}, "--param 重复指定了参数"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(tt.args)
+			if err == nil || !strings.Contains(err.Error(), tt.contains) {
+				t.Fatalf("错误信息应包含 %q，实际：%v", tt.contains, err)
+			}
+		})
+	}
+}
+
 func TestParseSQLSourceConflicts(t *testing.T) {
 	t.Parallel()
 
@@ -236,7 +291,7 @@ func TestHelpAndVersion(t *testing.T) {
 
 	help := HelpText()
 	for _, flagName := range []string{
-		"--execute", "--interactive", "--allow-write", "--config", "--connection", "--driver", "--host", "--port",
+		"--execute", "--interactive", "--allow-write", "--param", "--config", "--connection", "--driver", "--host", "--port",
 		"--user", "--password", "--database", "--path", "--tls-mode", "--tls-ca", "--connect-timeout",
 		"--format", "--output", "--no-header", "--max-rows", "--help", "--version", "SQL_X_CONFIG",
 	} {
@@ -244,7 +299,7 @@ func TestHelpAndVersion(t *testing.T) {
 			t.Errorf("帮助文本缺少 %s", flagName)
 		}
 	}
-	for _, want := range []string{"交互模式", `\quit`, `\tables`, "~/.sql-x_history", "不支持 --output"} {
+	for _, want := range []string{"交互模式", `\quit`, `\tables`, "~/.sql-x_history", "不支持 --output", "参数替换", "${NAME}"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("帮助文本缺少交互模式说明 %q", want)
 		}
