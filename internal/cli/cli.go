@@ -25,7 +25,6 @@ type Options struct {
 
 	AllowWrite bool
 
-	NoConfig      bool
 	ConfigPath    string
 	ConfigPathSet bool
 	Connection    string
@@ -97,9 +96,8 @@ func HelpText() string {
       --allow-write                允许执行写操作并跳过只读检查（默认只读）
 
 连接与配置：
-      --no-config                  忽略配置文件和 SQL_X_CONFIG，只使用命令行连接选项和内置默认值
-  -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找
-  -n, --connection <NAME>          使用配置文件中的命名连接
+  -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找（需配合 --connection）
+  -n, --connection <NAME>          使用配置文件中的命名连接（连接必须显式指定）
   -t, --driver <DRIVER>            数据库驱动：postgres、mysql、mariadb、sqlite、sqlserver、oracle
   -H, --host <HOST>                数据库服务器地址
   -P, --port <PORT>                数据库端口
@@ -131,8 +129,10 @@ func HelpText() string {
   路径，不通过环境变量提供连接参数。其他驱动库或运行环境可能读取自身环境变量，
   例如 Oracle 官方驱动的 ORACLE_GO_*。
 
+  连接必须通过 --connection <NAME> 或 --driver <DRIVER> 显式指定。使用
+  --connection 时从配置文件加载该命名连接，未指定 --connection 时只使用命令行
+  连接选项创建临时连接，不读取任何配置文件，也不继承配置中的连接字段。
   优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
-  显式 --driver 与自动选中的连接驱动不同时，会忽略该连接并使用临时连接。
   --host、--user、--password、--database、--path、--tls-mode、--tls-ca 传空
   字符串，或 --port、--connect-timeout 传 0，可清除从配置继承的值。
 
@@ -156,7 +156,6 @@ func Parse(args []string) (*Options, error) {
 	fs.BoolVarP(&opts.Interactive, "interactive", "i", false, "进入交互模式")
 	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "允许执行写操作并跳过只读检查")
 
-	fs.BoolVar(&opts.NoConfig, "no-config", false, "忽略配置文件和 SQL_X_CONFIG")
 	fs.StringVarP(&opts.ConfigPath, "config", "c", "", "配置文件路径")
 	fs.StringVarP(&opts.Connection, "connection", "n", "", "配置中的命名连接")
 	fs.StringVarP(&opts.Driver, "driver", "t", "", "数据库驱动")
@@ -227,11 +226,8 @@ func Parse(args []string) (*Options, error) {
 		opts.HasSQLFile = true
 	}
 
-	if opts.NoConfig && opts.ConfigPathSet {
-		return nil, fmt.Errorf("--no-config 不能与 --config 同时使用")
-	}
-	if opts.NoConfig && opts.ConnectionSet {
-		return nil, fmt.Errorf("--no-config 不能与 --connection 同时使用")
+	if opts.ConfigPathSet && !opts.ConnectionSet {
+		return nil, fmt.Errorf("--config 只能与 --connection 同时使用")
 	}
 
 	switch {
@@ -249,7 +245,6 @@ func Parse(args []string) (*Options, error) {
 // Overrides 把命令行连接选项转换为配置解析层使用的覆盖结构。
 func (o *Options) Overrides() config.Overrides {
 	return config.Overrides{
-		NoConfig:       o.NoConfig,
 		ConfigPath:     o.ConfigPath,
 		ConfigPathSet:  o.ConfigPathSet,
 		Connection:     o.Connection,

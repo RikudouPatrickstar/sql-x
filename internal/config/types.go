@@ -241,9 +241,9 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 
 // fileConfig 是 YAML 配置文件的顶层结构。
 // 使用指针字段区分“未配置”和“配置了零值”，以便合并命令行覆盖并做严格校验。
+// 连接必须通过 --connection 显式选择，配置文件不保存默认连接。
 type fileConfig struct {
-	DefaultConnection string                      `yaml:"default_connection"`
-	Connections       map[string]connectionConfig `yaml:"connections"`
+	Connections map[string]connectionConfig `yaml:"connections"`
 }
 
 // connectionConfig 是单个命名连接的配置。

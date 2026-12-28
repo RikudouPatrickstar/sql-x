@@ -84,10 +84,9 @@ func writeTypeCoverageConfig(t *testing.T, target typeCoverageTarget) string {
 	path := filepath.Join(t.TempDir(), "sql-x.yaml")
 	var content string
 	if target.driver == "sqlite" {
-		content = fmt.Sprintf("default_connection: target\nconnections:\n  target:\n    driver: sqlite\n    path: %q\n", target.sqlitePath)
+		content = fmt.Sprintf("connections:\n  target:\n    driver: sqlite\n    path: %q\n", target.sqlitePath)
 	} else {
-		content = fmt.Sprintf(`default_connection: target
-connections:
+		content = fmt.Sprintf(`connections:
   target:
     driver: %s
     host: %s
@@ -136,7 +135,7 @@ func TestTypeCoverage(t *testing.T) {
 			// JSON 数组输出。
 			t.Run("json", func(t *testing.T) {
 				code, stdout, stderr := runTypeCoverageCLI(t,
-					"--config", configPath, "-e", typeCoverageQuery, "--format", "json")
+					"--config", configPath, "--connection", "target", "-e", typeCoverageQuery, "--format", "json")
 				requireTypeCoverageSuccess(t, code, stderr)
 				var rows []map[string]any
 				if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
@@ -174,7 +173,7 @@ func TestTypeCoverage(t *testing.T) {
 			// JSONL 输出。
 			t.Run("jsonl", func(t *testing.T) {
 				code, stdout, stderr := runTypeCoverageCLI(t,
-					"--config", configPath, "-e", typeCoverageQuery, "--format", "jsonl")
+					"--config", configPath, "--connection", "target", "-e", typeCoverageQuery, "--format", "jsonl")
 				requireTypeCoverageSuccess(t, code, stderr)
 				lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 				if len(lines) != 3 {
@@ -196,7 +195,7 @@ func TestTypeCoverage(t *testing.T) {
 			// CSV 输出。
 			t.Run("csv", func(t *testing.T) {
 				code, stdout, stderr := runTypeCoverageCLI(t,
-					"--config", configPath, "-e", typeCoverageQuery, "--format", "csv")
+					"--config", configPath, "--connection", "target", "-e", typeCoverageQuery, "--format", "csv")
 				requireTypeCoverageSuccess(t, code, stderr)
 				records := parseDelimitedOutput(t, stdout, ',')
 				requireTabularCoverage(t, "csv", records)
@@ -205,7 +204,7 @@ func TestTypeCoverage(t *testing.T) {
 			// TSV 输出。
 			t.Run("tsv", func(t *testing.T) {
 				code, stdout, stderr := runTypeCoverageCLI(t,
-					"--config", configPath, "-e", typeCoverageQuery, "--format", "tsv")
+					"--config", configPath, "--connection", "target", "-e", typeCoverageQuery, "--format", "tsv")
 				requireTypeCoverageSuccess(t, code, stderr)
 				records := parseDelimitedOutput(t, stdout, '\t')
 				requireTabularCoverage(t, "tsv", records)
@@ -214,7 +213,7 @@ func TestTypeCoverage(t *testing.T) {
 			// markdown 输出。
 			t.Run("markdown", func(t *testing.T) {
 				code, stdout, stderr := runTypeCoverageCLI(t,
-					"--config", configPath, "-e", typeCoverageQuery, "--format", "markdown")
+					"--config", configPath, "--connection", "target", "-e", typeCoverageQuery, "--format", "markdown")
 				requireTypeCoverageSuccess(t, code, stderr)
 				if !strings.Contains(strings.ToUpper(stdout), "| ID |") {
 					t.Errorf("markdown 输出缺少表头：\n%s", stdout)
@@ -225,7 +224,7 @@ func TestTypeCoverage(t *testing.T) {
 			// 交互模式下的连接信息，支持独立 schema 的驱动应显示对应原生称呼。
 			t.Run("conninfo", func(t *testing.T) {
 				code, stdout, stderr := runTypeCoverageCLIWithInput(t,
-					"\\conninfo\n\\quit\n", "--config", configPath, "-i")
+					"\\conninfo\n\\quit\n", "--config", configPath, "--connection", "target", "-i")
 				if code != ExitSuccess {
 					t.Fatalf("交互模式退出码 = %d，期望 %d，stderr=%s", code, ExitSuccess, stderr)
 				}
@@ -267,7 +266,7 @@ func TestTypeCoverage(t *testing.T) {
 			t.Run("write-guard", func(t *testing.T) {
 				updateSQL := "UPDATE sqlx_type_matrix SET id = id WHERE id = 999"
 				code, stdout, stderr := runTypeCoverageCLI(t,
-					"--config", configPath, "-e", updateSQL)
+					"--config", configPath, "--connection", "target", "-e", updateSQL)
 				if code != ExitFailure {
 					t.Fatalf("只读模式退出码 = %d，期望 %d", code, ExitFailure)
 				}
@@ -283,7 +282,7 @@ func TestTypeCoverage(t *testing.T) {
 			t.Run("allow-write", func(t *testing.T) {
 				updateSQL := "UPDATE sqlx_type_matrix SET id = id WHERE id = 999"
 				code, stdout, stderr := runTypeCoverageCLI(t,
-					"--config", configPath, "--allow-write", "-e", updateSQL)
+					"--config", configPath, "--connection", "target", "--allow-write", "-e", updateSQL)
 				if code != ExitSuccess {
 					t.Fatalf("写操作退出码 = %d，期望 %d，stderr=%s", code, ExitSuccess, stderr)
 				}

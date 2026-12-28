@@ -10,7 +10,7 @@
 - 默认只读，`INSERT`、`UPDATE`、`DELETE`、DDL 等写操作必须显式传入 `--allow-write`。
 - 终端默认显示 `table` 表格，交互模式固定使用 `table`；导出支持 `csv`、`tsv`、`json`、`jsonl`（别名 `ndjson`）和 `markdown`。非交互导出逐行流式输出，可用 `--max-rows` 限制行数。
 - 状态摘要写入 stderr，stdout 只包含查询结果，便于管道处理。
-- YAML 配置支持多个命名连接。配置文件路径可由 `SQL_X_CONFIG` 指定。
+- YAML 配置支持多个命名连接，连接必须显式选择，不提供默认连接。配置文件路径可由 `SQL_X_CONFIG` 指定。
 
 ## 下载与发布
 
@@ -66,10 +66,10 @@ SQLite 的 `path` 除 `:memory:` 外必须是已存在的数据库文件，不�
 
 ## 常用参数组合
 
-本节用 `prod` 表示配置文件中的网络数据库连接名，实际使用时替换为自己的连接名。需要忽略配置文件和 `SQL_X_CONFIG`、只使用命令行连接选项和内置默认值时，可以加 `--no-config`，例如：
+本节用 `prod` 表示配置文件中的网络数据库连接名，实际使用时替换为自己的连接名。连接必须显式指定：使用 `--connection` 时从配置文件加载命名连接，只使用 `--driver` 等命令行连接选项时不读取任何配置文件和 `SQL_X_CONFIG`，直接创建临时连接，例如：
 
 ```bash
-sql-x -e "SELECT 1 AS n" --no-config --driver sqlite --path :memory:
+sql-x -e "SELECT 1 AS n" --driver sqlite --path :memory:
 ```
 
 ### 输入来源
@@ -124,21 +124,18 @@ sql-x -e "SELECT 1" --connection prod --tls-mode require --tls-ca ""
 # 清除继承的 host 和端口，回到默认值
 sql-x -e "SELECT 1" --connection prod --host "" --port 0
 
-# 配置默认连接是 postgres 时，用 SQLite 临时连接
+# 不读取任何配置文件，只用命令行参数创建临时连接
 sql-x -e "SELECT 1" --driver sqlite --path :memory:
-
-# 不读取任何配置文件，只用命令行参数
-sql-x -e "SELECT 1" --no-config --driver sqlite --path :memory:
 ```
 
 ### 只读与写操作
 
 ```bash
 # 默认只读，写语句会被拒绝并提示添加 --allow-write
-sql-x -e "CREATE TABLE t (id INT)" --no-config --driver sqlite --path :memory:
+sql-x -e "CREATE TABLE t (id INT)" --driver sqlite --path :memory:
 
 # 显式允许写操作
-sql-x -e "CREATE TABLE t (id INT)" --no-config --driver sqlite --path :memory: --allow-write
+sql-x -e "CREATE TABLE t (id INT)" --driver sqlite --path :memory: --allow-write
 ```
 
 ### 交互模式
@@ -175,7 +172,8 @@ sql-x -i --no-pager --connection prod
 
 **连接与配置**
 
-- `sql-x --no-config --connection prod -e "SELECT 1"`：两个选项互斥。
+- `sql-x -e "SELECT 1"`：必须使用 `--connection` 或 `--driver` 指定连接。
+- `sql-x --config sql-x.yaml -e "SELECT 1"`：`--config` 需要与 `--connection` 同时使用。
 - `sql-x --connection prod --driver sqlite --path :memory: -e "SELECT 1"`：`prod` 的驱动与 `--driver sqlite` 冲突。
 - `sql-x -e "SELECT 1" --connect-timeout 15`：连接超时必须带单位，如 `15s`。
 
@@ -206,8 +204,7 @@ sql-x [选项] -i
 | `-e, --execute <SQL>` | 直接执行命令行 SQL |
 | `-i, --interactive` | 进入交互模式，逐条读取并执行 SQL |
 | `--allow-write` | 允许执行写操作并跳过只读检查 |
-| `--no-config` | 忽略配置文件和 `SQL_X_CONFIG`，只使用命令行连接选项 |
-| `-c, --config <FILE>` | 指定配置文件 |
+| `-c, --config <FILE>` | 指定配置文件，需与 `--connection` 同时使用 |
 | `-n, --connection <NAME>` | 使用配置中的命名连接 |
 | `-t, --driver <DRIVER>` | 数据库驱动 |
 | `-H, --host <HOST>` | 数据库服务器地址 |
@@ -241,15 +238,13 @@ sql-x [选项] -i
 
 当前工作目录下的 `sql-x.yaml` **不会**被自动加载。显式指定或由 `SQL_X_CONFIG` 指定的文件不存在时直接报错，不回退。自动查找命中的文件如果解析失败也会直接报错。
 
-`--no-config` 完全跳过上述查找和 `SQL_X_CONFIG`，只使用命令行连接选项和内置默认值。它与 `--config`、`--connection` 同时使用时报用法错误。
+上述查找和 `SQL_X_CONFIG` 只在传入 `--connection` 时生效。未传入 `--connection` 时只接受 `--driver` 等命令行连接选项并创建临时连接，完全不读取配置文件，也不继承配置中的连接字段。`--config` 必须与 `--connection` 同时使用，单独传入会报用法错误。
 
 `sql-x` 的连接配置只读取 `SQL_X_CONFIG`，不通过环境变量提供数据库连接参数。其他库或运行环境可能读取自身环境变量，例如 Oracle 官方驱动运行时会读取 `ORACLE_GO_*` 等变量，它们不属于 `sql-x` 配置。
 
 完整示例见 [`sql-x.example.yaml`](sql-x.example.yaml)：
 
 ```yaml
-default_connection: local
-
 connections:
   local:
     driver: sqlite
@@ -297,12 +292,15 @@ YAML 严格解析：未知字段、重复键、多个 YAML 文档、类型错误
 
 ### 连接选择与优先级
 
-未指定 `--connection` 时，依次选择 `default_connection` 指定的连接、名为 `default` 的连接或唯一的连接。存在多个连接且无法确定时会报错，但显式传入 `--driver` 时改为使用临时命令行连接。没有加载配置文件却指定了 `--connection` 也会报错，并列出查找过的路径。
+配置文件不保存默认连接，也没有名为 `default` 或唯一连接的隐式选择规则。连接必须显式指定：
+
+- 传入 `--connection <NAME>` 时加载配置文件，选择该命名连接。没有加载配置文件或配置中不存在该连接时会报错。
+- 未传入 `--connection` 时只使用 `--driver` 等命令行连接选项创建临时连接，不读取配置文件和环境变量 `SQL_X_CONFIG`，也不继承配置中的连接字段。
+- 两者都未传入时报用法错误。
 
 连接参数优先级：**命令行连接选项 > 选中的命名连接 > 内置默认值**。命令行选项可以只覆盖部分字段。
 
 - 显式指定 `--connection` 时，如果该连接配置了驱动，必须与 `--driver` 一致，否则报错。
-- 未指定 `--connection` 但指定了 `--driver` 时，自动选中的连接只有在其驱动与命令行驱动一致（或未配置驱动）时才作为合并基础。驱动不同、配置存在多个连接且无默认选择，或 `default_connection` 无效时，忽略配置连接并使用临时命令行连接。
 - `--host`、`--user`、`--password`、`--database`、`--path`、`--tls-mode`、`--tls-ca` 显式传入空字符串，或 `--port`、`--connect-timeout` 显式传入 0，会清除从配置继承的值。清除后按默认值处理，必填项缺失时仍会报错。
 
 ### TLS

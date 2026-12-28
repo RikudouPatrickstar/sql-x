@@ -29,8 +29,6 @@ const (
 
 // Overrides 是命令行提供的覆盖值。Set 字段用于区分“未传入”和“传入了零值”。
 type Overrides struct {
-	// NoConfig 忽略配置文件和环境变量 SQL_X_CONFIG，只使用命令行选项。
-	NoConfig      bool
 	ConfigPath    string
 	ConfigPathSet bool
 	Connection    string
@@ -102,20 +100,13 @@ func Candidates(exePath, homeDir, goos string) []string {
 // Resolve 根据命令行覆盖、SQL_X_CONFIG 环境变量和自动候选路径解析最终设置。
 // getenv 为 nil 时使用 os.Getenv，便于测试注入环境变量。
 //
-// 配置文件查找顺序：--no-config 时跳过全部查找；否则 --config 或 SQL_X_CONFIG
-// 指定的文件优先，两者均未指定时按 autoCandidates 顺序加载第一个存在的文件，
-// 不合并多个文件。
+// 连接必须显式指定：传入 --connection 时加载配置文件并解析该命名连接，配置文件
+// 查找顺序为 --config、SQL_X_CONFIG、autoCandidates（只加载第一个存在的文件，
+// 不合并多个文件）；未传入 --connection 时只接受 --driver 等命令行参数创建临时
+// 连接，不读取任何配置文件和环境变量，也不继承配置中的连接字段。
 func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []string) (*Settings, error) {
 	if getenv == nil {
 		getenv = os.Getenv
-	}
-	if overrides.NoConfig {
-		if overrides.ConfigPathSet {
-			return nil, fmt.Errorf("--no-config 不能与 --config 同时使用")
-		}
-		if overrides.ConnectionSet {
-			return nil, fmt.Errorf("--no-config 不能与 --connection 同时使用")
-		}
 	}
 	if overrides.ConfigPathSet && strings.TrimSpace(overrides.ConfigPath) == "" {
 		return nil, fmt.Errorf("配置文件路径不能为空")
@@ -123,13 +114,34 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 	if overrides.ConnectionSet && strings.TrimSpace(overrides.Connection) == "" {
 		return nil, fmt.Errorf("连接名称不能为空")
 	}
+	if overrides.ConfigPathSet && !overrides.ConnectionSet {
+		return nil, fmt.Errorf("--config 只能与 --connection 同时使用")
+	}
+	if !overrides.ConnectionSet && !overrides.DriverSet {
+		return nil, fmt.Errorf("必须指定连接：请使用 --connection <NAME> 或 --driver <DRIVER>")
+	}
+
+	// 命令行驱动优先解析，用于判断是否与所选连接兼容。
+	var (
+		cliDriver    Driver
+		cliDriverSet bool
+	)
+	if overrides.DriverSet {
+		parsed, err := ParseDriver(overrides.Driver)
+		if err != nil {
+			return nil, fmt.Errorf("--driver 的值无效：%w", err)
+		}
+		cliDriver, cliDriverSet = parsed, true
+	}
 
 	var (
-		cfg        *fileConfig
-		configPath string
-		searched   []string
+		cfg            *fileConfig
+		configPath     string
+		searched       []string
+		connectionName string
+		connection     *connectionConfig
 	)
-	if !overrides.NoConfig {
+	if overrides.ConnectionSet {
 		explicitPath, hasExplicitPath := "", false
 		envConfigPath := getenv(EnvConfig)
 		switch {
@@ -158,51 +170,16 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 				}
 			}
 		}
-	}
 
-	// 命令行驱动优先解析，用于判断是否与所选连接兼容。
-	var (
-		cliDriver    Driver
-		cliDriverSet bool
-	)
-	if overrides.DriverSet {
-		parsed, err := ParseDriver(overrides.Driver)
-		if err != nil {
-			return nil, fmt.Errorf("--driver 的值无效：%w", err)
-		}
-		cliDriver, cliDriverSet = parsed, true
-	}
-
-	// 连接选择规则：显式请求的连接必须存在且驱动兼容。未显式请求连接时，
-	// 自动选中的连接只有在其驱动缺失或与 --driver 一致时才作为合并基础，
-	// 否则视为临时命令行连接，避免不同驱动的字段相互污染。
-	var (
-		connectionName string
-		connection     *connectionConfig
-	)
-	switch {
-	case overrides.ConnectionSet:
-		name, selected, err := selectConnection(cfg, configPath, true, overrides.Connection, searched)
+		name, selected, err := selectConnection(cfg, configPath, overrides.Connection, searched)
 		if err != nil {
 			return nil, err
 		}
-		if cliDriverSet && selected != nil && selected.Driver != nil && *selected.Driver != cliDriver {
+		if cliDriverSet && selected.Driver != nil && *selected.Driver != cliDriver {
 			return nil, fmt.Errorf(
-				"连接 %q 使用驱动 %s，与 --driver %s 冲突。请省略 --connection 创建临时连接；也可使用 --no-config 忽略配置文件",
+				"连接 %q 使用驱动 %s，与 --driver %s 冲突。请省略 --connection 创建临时连接",
 				name, *selected.Driver, cliDriver,
 			)
-		}
-		connectionName, connection = name, selected
-	case cliDriverSet:
-		name, selected := autoSelectConnection(cfg)
-		if selected != nil && selected.Driver != nil && *selected.Driver != cliDriver {
-			name, selected = "", nil
-		}
-		connectionName, connection = name, selected
-	default:
-		name, selected, err := selectConnection(cfg, configPath, false, "", searched)
-		if err != nil {
-			return nil, err
 		}
 		connectionName, connection = name, selected
 	}
@@ -382,72 +359,18 @@ func Resolve(overrides Overrides, getenv func(string) string, autoCandidates []s
 	}, nil
 }
 
-// autoSelectConnection 在无需报错的前提下尝试选择默认连接，供命令行驱动
-// 判断是否复用已有命名连接。配置无法无歧义地确定连接时返回 nil。
-func autoSelectConnection(cfg *fileConfig) (string, *connectionConfig) {
+// selectConnection 按显式请求的名称查找命名连接，不提供任何默认选择。
+func selectConnection(cfg *fileConfig, configPath, requested string, searched []string) (string, *connectionConfig, error) {
 	if cfg == nil {
-		return "", nil
-	}
-	if cfg.DefaultConnection != "" {
-		if connection, ok := cfg.Connections[cfg.DefaultConnection]; ok {
-			return cfg.DefaultConnection, &connection
-		}
-		return "", nil
-	}
-	if connection, ok := cfg.Connections["default"]; ok {
-		return "default", &connection
-	}
-	names := slices.Sorted(maps.Keys(cfg.Connections))
-	if len(names) == 1 {
-		connection := cfg.Connections[names[0]]
-		return names[0], &connection
-	}
-	return "", nil
-}
-
-// selectConnection 按以下规则选择命名连接：
-// 显式请求的连接、default_connection、名为 default 的连接、唯一的连接。
-func selectConnection(cfg *fileConfig, configPath string, requestedSet bool, requested string, searched []string) (string, *connectionConfig, error) {
-	if cfg == nil {
-		if requestedSet {
-			return "", nil, fmt.Errorf("请求了连接 %q，但未加载配置文件（已查找：%s）", requested, displayPaths(searched))
-		}
-		return "", nil, nil
+		return "", nil, fmt.Errorf("请求了连接 %q，但未加载配置文件（已查找：%s）", requested, displayPaths(searched))
 	}
 
-	names := slices.Sorted(maps.Keys(cfg.Connections))
-	if requestedSet {
-		connection, ok := cfg.Connections[requested]
-		if !ok {
-			return "", nil, fmt.Errorf("在 %s 中未找到连接 %q（可用连接：%s）", configPath, requested, displayNames(names))
-		}
-		return requested, &connection, nil
+	connection, ok := cfg.Connections[requested]
+	if !ok {
+		names := slices.Sorted(maps.Keys(cfg.Connections))
+		return "", nil, fmt.Errorf("在 %s 中未找到连接 %q（可用连接：%s）", configPath, requested, displayNames(names))
 	}
-
-	if cfg.DefaultConnection != "" {
-		name := cfg.DefaultConnection
-		connection, ok := cfg.Connections[name]
-		if !ok {
-			return "", nil, fmt.Errorf("在 %s 中未定义 default_connection %q（可用连接：%s）", configPath, name, displayNames(names))
-		}
-		return name, &connection, nil
-	}
-
-	if connection, ok := cfg.Connections["default"]; ok {
-		return "default", &connection, nil
-	}
-	if len(cfg.Connections) == 1 && len(names) == 1 {
-		connection := cfg.Connections[names[0]]
-		return names[0], &connection, nil
-	}
-	if len(cfg.Connections) == 0 {
-		return "", nil, nil
-	}
-
-	return "", nil, fmt.Errorf(
-		"在 %s 中找到多个连接（%s）。请使用 --connection 选择，或在配置中设置 default_connection 或只保留一个连接",
-		configPath, displayNames(names),
-	)
+	return requested, &connection, nil
 }
 
 func displayPaths(paths []string) string {

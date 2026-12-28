@@ -93,6 +93,10 @@ func run(
 		fmt.Fprint(stderr, "错误：table 格式仅用于终端展示，当前标准输出不是终端，请使用 --format csv、tsv、json、jsonl（别名 ndjson）或 markdown\n使用 sql-x --help 查看用法。\n")
 		return ExitUsage
 	}
+	if !opts.ConnectionSet && !opts.DriverSet {
+		fmt.Fprint(stderr, "错误：必须指定数据库连接：请使用 --connection <NAME> 或 --driver <DRIVER>\n使用 sql-x --help 查看用法。\n")
+		return ExitUsage
+	}
 	if interactive {
 		return runInteractive(ctx, opts, stdin, stdout, stderr, getenv, autoCandidates)
 	}

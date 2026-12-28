@@ -4,11 +4,11 @@
 # /etc/sql-x/config.yaml，或通过 --config / SQL_X_CONFIG 显式指定。
 # 当前工作目录下的 sql-x.yaml 不会被自动加载。
 #
+# 连接必须通过 --connection <NAME> 显式选择，或直接使用 --driver 等命令行参数
+# 创建临时连接。配置文件不提供默认连接。
 # 优先级：命令行连接选项 > 选中的命名连接 > 内置默认值。
 # sql-x 的连接配置只读取 SQL_X_CONFIG（用于指定配置文件路径），不通过环境变量
 # 提供连接参数。Oracle 官方驱动运行时可能读取其自身的 ORACLE_GO_* 等环境变量。
-
-default_connection: local
 
 connections:
   local:

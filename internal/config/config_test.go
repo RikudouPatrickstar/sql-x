@@ -148,9 +148,6 @@ func TestExampleConfigParses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("示例配置解析失败：%v", err)
 	}
-	if cfg.DefaultConnection != "local" {
-		t.Fatalf("示例配置的 default_connection = %q", cfg.DefaultConnection)
-	}
 	if len(cfg.Connections) != 6 {
 		t.Fatalf("示例配置应包含 6 个连接，实际 %d 个", len(cfg.Connections))
 	}
@@ -165,7 +162,6 @@ func TestParseConfigStrict(t *testing.T) {
 	t.Parallel()
 
 	valid := `
-default_connection: local
 connections:
   local:
     driver: sqlite
@@ -175,9 +171,6 @@ connections:
 	cfg, err := parseConfig([]byte(valid))
 	if err != nil {
 		t.Fatalf("合法配置解析失败：%v", err)
-	}
-	if cfg.DefaultConnection != "local" {
-		t.Fatalf("default_connection = %q", cfg.DefaultConnection)
 	}
 	conn := cfg.Connections["local"]
 	if conn.Driver == nil || *conn.Driver != DriverSQLite {
@@ -204,6 +197,11 @@ connections:
 			name:     "未知顶层字段",
 			content:  "profiles: {}\n",
 			contains: "field profiles not found",
+		},
+		{
+			name:     "不再支持默认连接字段",
+			content:  "default_connection: local\nconnections: {}\n",
+			contains: "field default_connection not found",
 		},
 		{
 			name: "未知连接字段",
@@ -318,7 +316,6 @@ func TestResolvePrecedence(t *testing.T) {
 	t.Parallel()
 
 	configPath := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), `
-default_connection: dev
 connections:
   dev:
     driver: postgres
@@ -343,6 +340,8 @@ connections:
 	got, err := Resolve(Overrides{
 		ConfigPath:     configPath,
 		ConfigPathSet:  true,
+		Connection:     "dev",
+		ConnectionSet:  true,
 		Host:           "cli-host",
 		HostSet:        true,
 		Port:           5434,
@@ -459,7 +458,10 @@ func TestResolveDefaultsFromConnection(t *testing.T) {
 		t.Run(tt.driver, func(t *testing.T) {
 			t.Parallel()
 			path := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), "connections:\n  only:\n    driver: "+tt.driver+"\n    user: app\n    database: appdb\n")
-			got, err := Resolve(Overrides{ConfigPath: path, ConfigPathSet: true}, nil, nil)
+			got, err := Resolve(Overrides{
+				ConfigPath: path, ConfigPathSet: true,
+				Connection: "only", ConnectionSet: true,
+			}, nil, nil)
 			if err != nil {
 				t.Fatalf("Resolve() 返回错误：%v", err)
 			}
@@ -490,12 +492,6 @@ connections:
 `
 	path := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), multiple)
 
-	// 多个连接且没有默认选择时报错，并列出可用连接。
-	_, err := Resolve(Overrides{ConfigPath: path, ConfigPathSet: true}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "多个连接") || !strings.Contains(err.Error(), "one、two") {
-		t.Fatalf("多个连接应报歧义错误，实际：%v", err)
-	}
-
 	got, err := Resolve(Overrides{ConfigPath: path, ConfigPathSet: true, Connection: "two", ConnectionSet: true}, nil, nil)
 	if err != nil || got.Path != "./two.db" || got.ConnectionName != "two" {
 		t.Fatalf("显式选择失败：settings=%+v err=%v", got, err)
@@ -506,23 +502,7 @@ connections:
 		t.Fatalf("未知连接错误不符合预期：%v", err)
 	}
 
-	// default_connection 优先于名为 default 的连接。
-	withDefault := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), `
-default_connection: chosen
-connections:
-  default:
-    driver: sqlite
-    path: ./default.db
-  chosen:
-    driver: sqlite
-    path: ./chosen.db
-`)
-	got, err = Resolve(Overrides{ConfigPath: withDefault, ConfigPathSet: true}, nil, nil)
-	if err != nil || got.Path != "./chosen.db" || got.ConnectionName != "chosen" {
-		t.Fatalf("default_connection 未生效：settings=%+v err=%v", got, err)
-	}
-
-	// 未设置 default_connection 时选择名为 default 的连接。
+	// 名为 default 或唯一的连接都不会在未传 --connection 时被自动选中。
 	namedDefault := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), `
 connections:
   default:
@@ -532,43 +512,20 @@ connections:
     driver: sqlite
     path: ./other.db
 `)
-	got, err = Resolve(Overrides{ConfigPath: namedDefault, ConfigPathSet: true}, nil, nil)
-	if err != nil || got.Path != "./default.db" || got.ConnectionName != "default" {
-		t.Fatalf("默认连接 default 未生效：settings=%+v err=%v", got, err)
+	_, err = Resolve(Overrides{ConfigPath: namedDefault, ConfigPathSet: true}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "--config 只能与 --connection 同时使用") {
+		t.Fatalf("未指定连接时不应接受 --config，实际：%v", err)
 	}
-
-	// default_connection 指向不存在的连接时报错。
-	badDefault := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), `
-default_connection: missing
-connections:
-  one:
-    driver: sqlite
-    path: ./one.db
-`)
-	_, err = Resolve(Overrides{ConfigPath: badDefault, ConfigPathSet: true}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "未定义 default_connection") {
-		t.Fatalf("错误的 default_connection 应报错，实际：%v", err)
-	}
-
-	// 空连接表且指定了 default_connection 也报错。
-	emptyWithDefault := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), "default_connection: missing\nconnections: {}\n")
-	_, err = Resolve(Overrides{ConfigPath: emptyWithDefault, ConfigPathSet: true}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "未定义 default_connection") {
-		t.Fatalf("空连接表的 default_connection 应报错，实际：%v", err)
-	}
-
-	// 空连接表、没有默认连接时，可以完全依靠命令行参数。
-	emptyPath := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), "connections: {}\n")
 	got, err = Resolve(Overrides{
-		ConfigPath: emptyPath, ConfigPathSet: true,
-		Driver: "sqlite", DriverSet: true,
-		Path: "./cli.db", PathSet: true,
+		ConfigPath: namedDefault, ConfigPathSet: true,
+		Connection: "default", ConnectionSet: true,
 	}, nil, nil)
-	if err != nil || got.Path != "./cli.db" || got.ConnectionName != "" {
-		t.Fatalf("空配置下使用命令行参数失败：settings=%+v err=%v", got, err)
+	if err != nil || got.Path != "./default.db" || got.ConnectionName != "default" {
+		t.Fatalf("应仅在显式指定时选择名为 default 的连接：settings=%+v err=%v", got, err)
 	}
 
 	// 空连接表下请求连接会报未找到。
+	emptyPath := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), "connections: {}\n")
 	_, err = Resolve(Overrides{ConfigPath: emptyPath, ConfigPathSet: true, Connection: "x", ConnectionSet: true}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "可用连接：<无>") {
 		t.Fatalf("空连接表请求连接应报错，实际：%v", err)
@@ -594,7 +551,7 @@ func TestConfigDiscoveryAndErrors(t *testing.T) {
 	writeConfig(t, auto3, "connections:\n  auto3:\n    driver: sqlite\n    path: ./auto3.db\n")
 	candidates := []string{auto1, auto2, auto3}
 
-	got, err := Resolve(Overrides{}, nil, candidates)
+	got, err := Resolve(Overrides{Connection: "auto1", ConnectionSet: true}, nil, candidates)
 	if err != nil || got.Path != "./auto1.db" || got.ConfigPath != auto1 {
 		t.Fatalf("应优先加载第一个候选：settings=%+v err=%v", got, err)
 	}
@@ -602,7 +559,7 @@ func TestConfigDiscoveryAndErrors(t *testing.T) {
 	if err := os.Remove(auto1); err != nil {
 		t.Fatal(err)
 	}
-	got, err = Resolve(Overrides{}, nil, candidates)
+	got, err = Resolve(Overrides{Connection: "auto2", ConnectionSet: true}, nil, candidates)
 	if err != nil || got.Path != "./auto2.db" || got.ConfigPath != auto2 {
 		t.Fatalf("应加载第二个候选：settings=%+v err=%v", got, err)
 	}
@@ -610,7 +567,7 @@ func TestConfigDiscoveryAndErrors(t *testing.T) {
 	if err := os.Remove(auto2); err != nil {
 		t.Fatal(err)
 	}
-	got, err = Resolve(Overrides{}, nil, candidates)
+	got, err = Resolve(Overrides{Connection: "auto3", ConnectionSet: true}, nil, candidates)
 	if err != nil || got.Path != "./auto3.db" || got.ConfigPath != auto3 {
 		t.Fatalf("应加载第三个候选：settings=%+v err=%v", got, err)
 	}
@@ -629,11 +586,14 @@ func TestConfigDiscoveryAndErrors(t *testing.T) {
 	// 环境变量指定配置路径优先于自动候选，命令行又优先于环境变量。
 	envPath := writeConfig(t, filepath.Join(dir, "env.yaml"), "connections:\n  env:\n    driver: sqlite\n    path: ./env.db\n")
 	cliPath := writeConfig(t, filepath.Join(dir, "cli.yaml"), "connections:\n  cli:\n    driver: sqlite\n    path: ./cli.db\n")
-	got, err = Resolve(Overrides{}, envGetter(map[string]string{EnvConfig: envPath}), candidates)
+	got, err = Resolve(Overrides{Connection: "env", ConnectionSet: true}, envGetter(map[string]string{EnvConfig: envPath}), candidates)
 	if err != nil || got.Path != "./env.db" || got.ConfigPath != envPath {
 		t.Fatalf("环境变量指定的配置应优先：settings=%+v err=%v", got, err)
 	}
-	got, err = Resolve(Overrides{ConfigPath: cliPath, ConfigPathSet: true}, envGetter(map[string]string{EnvConfig: envPath}), candidates)
+	got, err = Resolve(Overrides{
+		ConfigPath: cliPath, ConfigPathSet: true,
+		Connection: "cli", ConnectionSet: true,
+	}, envGetter(map[string]string{EnvConfig: envPath}), candidates)
 	if err != nil || got.Path != "./cli.db" || got.ConfigPath != cliPath {
 		t.Fatalf("--config 应优先于环境变量：settings=%+v err=%v", got, err)
 	}
@@ -648,18 +608,21 @@ func TestConfigDiscoveryAndErrors(t *testing.T) {
 
 	// 重新放回一个自动候选，验证空 SQL_X_CONFIG 会回退到自动查找。
 	writeConfig(t, auto1, "connections:\n  auto1:\n    driver: sqlite\n    path: ./auto1.db\n")
-	got, err = Resolve(Overrides{}, envGetter(map[string]string{EnvConfig: ""}), candidates)
+	got, err = Resolve(Overrides{Connection: "auto1", ConnectionSet: true}, envGetter(map[string]string{EnvConfig: ""}), candidates)
 	if err != nil || got.ConfigPath != auto1 || got.Path != "./auto1.db" {
 		t.Fatalf("空 SQL_X_CONFIG 应回退到自动候选：settings=%+v err=%v", got, err)
 	}
 
 	// 显式指定的文件不存在时直接报错，不回退到候选中存在的文件。
 	missing := filepath.Join(dir, "missing.yaml")
-	_, err = Resolve(Overrides{ConfigPath: missing, ConfigPathSet: true}, nil, candidates)
+	_, err = Resolve(Overrides{
+		ConfigPath: missing, ConfigPathSet: true,
+		Connection: "x", ConnectionSet: true,
+	}, nil, candidates)
 	if err == nil || !strings.Contains(err.Error(), "读取配置文件") || !strings.Contains(err.Error(), missing) {
 		t.Fatalf("显式配置不存在应直接报错，实际：%v", err)
 	}
-	_, err = Resolve(Overrides{}, envGetter(map[string]string{EnvConfig: missing}), candidates)
+	_, err = Resolve(Overrides{Connection: "x", ConnectionSet: true}, envGetter(map[string]string{EnvConfig: missing}), candidates)
 	if err == nil || !strings.Contains(err.Error(), "读取配置文件") {
 		t.Fatalf("环境变量指定配置不存在应直接报错，实际：%v", err)
 	}
@@ -668,7 +631,7 @@ func TestConfigDiscoveryAndErrors(t *testing.T) {
 	if err := os.WriteFile(auto1, []byte("connections: [\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Resolve(Overrides{}, nil, candidates)
+	_, err = Resolve(Overrides{Connection: "auto1", ConnectionSet: true}, nil, candidates)
 	if err == nil || !strings.Contains(err.Error(), "解析配置文件") || !strings.Contains(err.Error(), auto1) {
 		t.Fatalf("损坏的自动配置应报错且标明路径，实际：%v", err)
 	}
@@ -705,7 +668,7 @@ connections:
 		return env[key]
 	}
 
-	got, err := Resolve(Overrides{}, getter, nil)
+	got, err := Resolve(Overrides{Connection: "local", ConnectionSet: true}, getter, nil)
 	if err != nil {
 		t.Fatalf("Resolve() 返回错误：%v", err)
 	}
@@ -734,7 +697,10 @@ func TestSQLiteValidation(t *testing.T) {
 		t.Run("配置包含_"+field, func(t *testing.T) {
 			t.Parallel()
 			path := writeConfig(t, filepath.Join(dir, field+".yaml"), content)
-			_, err := Resolve(Overrides{ConfigPath: path, ConfigPathSet: true}, nil, nil)
+			_, err := Resolve(Overrides{
+				ConfigPath: path, ConfigPathSet: true,
+				Connection: "dev", ConnectionSet: true,
+			}, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), "sqlite 不支持以下选项："+field) {
 				t.Fatalf("应拒绝 SQLite 的 %s 选项，实际：%v", field, err)
 			}
@@ -743,7 +709,10 @@ func TestSQLiteValidation(t *testing.T) {
 
 	// SQLite 配置的空 tls 分组也应被拒绝。
 	emptyTLS := writeConfig(t, filepath.Join(dir, "empty-tls.yaml"), "connections:\n  dev:\n    driver: sqlite\n    path: ./app.db\n    tls: {}\n")
-	if _, err := Resolve(Overrides{ConfigPath: emptyTLS, ConfigPathSet: true}, nil, nil); err == nil || !strings.Contains(err.Error(), "tls") {
+	if _, err := Resolve(Overrides{
+		ConfigPath: emptyTLS, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), "tls") {
 		t.Fatalf("SQLite 的空 tls 分组应被拒绝，实际：%v", err)
 	}
 
@@ -883,12 +852,17 @@ connections:
       mode: verify-full
       ca_file: /config/ca.pem
 `)
-	_, err = Resolve(Overrides{ConfigPath: path, ConfigPathSet: true, TLSMode: "require", TLSModeSet: true}, nil, nil)
+	_, err = Resolve(Overrides{
+		ConfigPath: path, ConfigPathSet: true,
+		Connection: "secure", ConnectionSet: true,
+		TLSMode: "require", TLSModeSet: true,
+	}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "只能与 verify-ca 或 verify-full") {
 		t.Fatalf("继承的 CA 与 require 应冲突，实际：%v", err)
 	}
 	got, err = Resolve(Overrides{
 		ConfigPath: path, ConfigPathSet: true,
+		Connection: "secure", ConnectionSet: true,
 		TLSMode: "require", TLSModeSet: true,
 		TLSCAFile: "", TLSCAFileSet: true,
 	}, nil, nil)
@@ -907,7 +881,10 @@ connections:
       mode: verify-full
       ca_file: "  "
 `)
-	if _, err := Resolve(Overrides{ConfigPath: emptyCA, ConfigPathSet: true}, nil, nil); err == nil || !strings.Contains(err.Error(), "tls.ca_file 不能为空") {
+	if _, err := Resolve(Overrides{
+		ConfigPath: emptyCA, ConfigPathSet: true,
+		Connection: "secure", ConnectionSet: true,
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), "tls.ca_file 不能为空") {
 		t.Fatalf("空 ca_file 应报错，实际：%v", err)
 	}
 }
@@ -949,7 +926,10 @@ connections:
     database: d
     connect_timeout: 2h
 `)
-	if _, err := Resolve(Overrides{ConfigPath: badTimeout, ConfigPathSet: true}, nil, nil); err == nil || !strings.Contains(err.Error(), "连接超时必须在") {
+	if _, err := Resolve(Overrides{
+		ConfigPath: badTimeout, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), "连接超时必须在") {
 		t.Fatalf("配置中的超时超出范围应报错，实际：%v", err)
 	}
 
@@ -976,11 +956,27 @@ connections:
     database: d
     port: 0
 `)
-	if _, err := Resolve(Overrides{ConfigPath: badPort, ConfigPathSet: true}, nil, nil); err == nil || !strings.Contains(err.Error(), "端口必须在") {
+	if _, err := Resolve(Overrides{
+		ConfigPath: badPort, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), "端口必须在") {
 		t.Fatalf("配置中的端口 0 应报错，实际：%v", err)
 	}
 
 	_, err = Resolve(Overrides{}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "必须指定连接") {
+		t.Fatalf("缺少连接方式应报错，实际：%v", err)
+	}
+	noDriver := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), `
+connections:
+  dev:
+    user: u
+    database: d
+`)
+	_, err = Resolve(Overrides{
+		ConfigPath: noDriver, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
+	}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "必须指定数据库驱动") {
 		t.Fatalf("缺少驱动应报错，实际：%v", err)
 	}
@@ -1002,37 +998,41 @@ connections:
 	}
 }
 
-func TestNoConfigIgnoresConfigAndEnvironment(t *testing.T) {
+func TestAdHocConnectionIgnoresConfigAndEnvironment(t *testing.T) {
 	t.Parallel()
 
-	configPath := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), "connections:\n  bad:\n    driver: postgres\n    user: u\n    database: d\n")
+	configPath := filepath.Join(t.TempDir(), "sql-x.yaml")
+	// 即使自动候选文件损坏，未传 --connection 时也不应读取它。
+	if err := os.WriteFile(configPath, []byte("connections: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	envRead := false
 	getter := func(string) string {
 		envRead = true
 		return configPath
 	}
 	got, err := Resolve(Overrides{
-		NoConfig:  true,
 		Driver:    "sqlite",
 		DriverSet: true,
 		Path:      ":memory:",
 		PathSet:   true,
 	}, getter, []string{configPath})
 	if err != nil {
-		t.Fatalf("--no-config 应忽略配置文件：%v", err)
+		t.Fatalf("纯命令行连接不应读取配置文件：%v", err)
 	}
 	if envRead {
-		t.Fatalf("--no-config 不应读取环境变量")
+		t.Fatalf("纯命令行连接不应读取环境变量")
 	}
 	if got.Driver != DriverSQLite || got.Path != ":memory:" || got.ConfigPath != "" || got.ConnectionName != "" {
-		t.Fatalf("--no-config 设置不符合预期：%+v", got)
+		t.Fatalf("临时连接设置不符合预期：%+v", got)
 	}
 
-	if _, err := Resolve(Overrides{NoConfig: true, ConfigPath: configPath, ConfigPathSet: true}, nil, nil); err == nil || !strings.Contains(err.Error(), "--no-config") {
-		t.Fatalf("--no-config 与 --config 冲突应报错，实际：%v", err)
-	}
-	if _, err := Resolve(Overrides{NoConfig: true, Connection: "bad", ConnectionSet: true}, nil, nil); err == nil || !strings.Contains(err.Error(), "--no-config") {
-		t.Fatalf("--no-config 与 --connection 冲突应报错，实际：%v", err)
+	if _, err := Resolve(Overrides{
+		ConfigPath: configPath, ConfigPathSet: true,
+		Driver: "sqlite", DriverSet: true,
+		Path: ":memory:", PathSet: true,
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), "--config 只能与 --connection 同时使用") {
+		t.Fatalf("--config 缺少 --connection 应报错，实际：%v", err)
 	}
 }
 
@@ -1040,7 +1040,6 @@ func TestCLIDriverSelectionAndAdHocConnection(t *testing.T) {
 	t.Parallel()
 
 	path := writeConfig(t, filepath.Join(t.TempDir(), "sql-x.yaml"), `
-default_connection: dev
 connections:
   dev:
     driver: postgres
@@ -1053,26 +1052,29 @@ connections:
     tls:
       mode: verify-full
       ca_file: /config/ca.pem
+  only-sqlite:
+    driver: sqlite
+    path: ./config.db
 `)
-	// 显式驱动的驱动与默认连接不同，使用临时连接且不继承连接字段。
+	// 未传 --connection 时，即使配置中存在 SQLite 连接且驱动相同，也使用临时连接。
 	got, err := Resolve(Overrides{
-		ConfigPath: path, ConfigPathSet: true,
 		Driver: "sqlite", DriverSet: true,
 		Path: ":memory:", PathSet: true,
-	}, nil, nil)
+	}, nil, []string{path})
 	if err != nil {
-		t.Fatalf("驱动不同的命令行连接应成功：%v", err)
+		t.Fatalf("临时 SQLite 连接应成功：%v", err)
 	}
-	if got.Driver != DriverSQLite || got.Path != ":memory:" || got.ConnectionName != "" {
+	if got.Driver != DriverSQLite || got.Path != ":memory:" || got.ConnectionName != "" || got.ConfigPath != "" {
 		t.Fatalf("应使用临时 SQLite 连接：%+v", got)
 	}
 	if got.Host != "" || got.Port != 0 || got.TLS.Mode != "" || got.ConnectTimeout != DefaultConnectTimeout {
-		t.Fatalf("临时连接不应继承原连接字段：%+v", got)
+		t.Fatalf("临时连接不应继承配置字段：%+v", got)
 	}
 
-	// 驱动相同的显式驱动仍可局部覆盖并继承其他字段。
+	// 显式选择连接时，命令行驱动可局部覆盖并继承其他字段。
 	got, err = Resolve(Overrides{
 		ConfigPath: path, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
 		Driver: "postgres", DriverSet: true,
 		Host: "cli-host", HostSet: true,
 	}, nil, nil)
@@ -1089,35 +1091,14 @@ connections:
 		Connection: "dev", ConnectionSet: true,
 		Driver: "sqlite", DriverSet: true,
 		Path: ":memory:", PathSet: true,
-	}, nil, nil); err == nil || !strings.Contains(err.Error(), "冲突") || !strings.Contains(err.Error(), "--no-config") {
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), "冲突") {
 		t.Fatalf("显式连接驱动冲突应报错，实际：%v", err)
 	}
 
-	// 默认连接缺失或多个连接无默认选择时，显式驱动仍可创建临时连接。
-	badDefault := writeConfig(t, filepath.Join(t.TempDir(), "bad-default.yaml"), "default_connection: missing\nconnections:\n  one:\n    driver: sqlite\n    path: ./one.db\n")
-	for _, cfg := range []string{badDefault, path} {
-		got, err := Resolve(Overrides{
-			ConfigPath: cfg, ConfigPathSet: true,
-			Driver: "sqlite", DriverSet: true,
-			Path: ":memory:", PathSet: true,
-		}, nil, nil)
-		if err != nil || got.Driver != DriverSQLite || got.Path != ":memory:" {
-			t.Fatalf("配置 %s 下应回退为临时连接：settings=%+v err=%v", cfg, got, err)
-		}
-	}
-	multiple := writeConfig(t, filepath.Join(t.TempDir(), "multiple.yaml"), "connections:\n  one:\n    driver: sqlite\n    path: ./one.db\n  two:\n    driver: sqlite\n    path: ./two.db\n")
-	got, err = Resolve(Overrides{
-		ConfigPath: multiple, ConfigPathSet: true,
-		Driver: "sqlite", DriverSet: true,
-		Path: ":memory:", PathSet: true,
-	}, nil, nil)
-	if err != nil || got.Path != ":memory:" || got.ConnectionName != "" {
-		t.Fatalf("多连接无默认值时应使用临时连接：settings=%+v err=%v", got, err)
-	}
-	// 默认连接为 SQLite 时显式切到网络驱动，不应继承 path。
+	// 显式选择 SQLite 连接时切换到网络驱动，不应继承 path。
 	_, err = Resolve(Overrides{
-		ConfigPath: multiple, ConfigPathSet: true,
-		Connection: "one", ConnectionSet: true,
+		ConfigPath: path, ConfigPathSet: true,
+		Connection: "only-sqlite", ConnectionSet: true,
 		Driver: "postgres", DriverSet: true,
 		User: "u", UserSet: true,
 		Database: "d", DatabaseSet: true,
@@ -1146,6 +1127,7 @@ connections:
 `)
 	got, err := Resolve(Overrides{
 		ConfigPath: path, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
 		Host: "", HostSet: true,
 		Port: 0, PortSet: true,
 		Password: "", PasswordSet: true,
@@ -1170,12 +1152,14 @@ connections:
 	// 必填字段被清空后按缺少必填项报错。
 	if _, err := Resolve(Overrides{
 		ConfigPath: path, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
 		User: "", UserSet: true,
 	}, nil, nil); err == nil || !strings.Contains(err.Error(), "缺少必填项 user") {
 		t.Fatalf("清空 user 应报缺少必填项，实际：%v", err)
 	}
 	if _, err := Resolve(Overrides{
 		ConfigPath: path, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
 		Database: "", DatabaseSet: true,
 	}, nil, nil); err == nil || !strings.Contains(err.Error(), "缺少必填项 database") {
 		t.Fatalf("清空 database 应报缺少必填项，实际：%v", err)
@@ -1185,6 +1169,7 @@ connections:
 	sqliteWithHost := writeConfig(t, filepath.Join(t.TempDir(), "sqlite-host.yaml"), "connections:\n  dev:\n    driver: sqlite\n    path: ./app.db\n    host: localhost\n")
 	got, err = Resolve(Overrides{
 		ConfigPath: sqliteWithHost, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
 		Host: "", HostSet: true,
 	}, nil, nil)
 	if err != nil || got.Driver != DriverSQLite || got.Path != "./app.db" {
@@ -1192,6 +1177,7 @@ connections:
 	}
 	if _, err := Resolve(Overrides{
 		ConfigPath: sqliteWithHost, ConfigPathSet: true,
+		Connection: "dev", ConnectionSet: true,
 		Host: "", HostSet: true,
 		Path: "", PathSet: true,
 	}, nil, nil); err == nil || !strings.Contains(err.Error(), "缺少必填项 path") {

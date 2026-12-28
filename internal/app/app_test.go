@@ -66,6 +66,8 @@ func TestHelpVersionAndUsageErrors(t *testing.T) {
 		{[]string{"-e", "SELECT 1", "--format", "yaml"}, "--format"},
 		{[]string{"-e", "SELECT 1", "--driver", "sqlite", "--path", "./x.db", "--no-header"}, "--no-header"},
 		{[]string{"-e", "SELECT 1", "--unknown"}, "解析命令行参数失败"},
+		{[]string{"-e", "SELECT 1"}, "必须指定数据库连接"},
+		{[]string{"-e", "SELECT 1", "--config", "x.yaml"}, "--config 只能与 --connection 同时使用"},
 	}
 	for _, tt := range usageCases {
 		got := runTest(t, tt.args, "", nil, nil)
@@ -236,8 +238,7 @@ func TestConfigFileAndEnvironment(t *testing.T) {
 	dbPath := filepath.Join(dir, "app.db")
 	createDatabaseFile(t, dbPath)
 	configPath := filepath.Join(dir, "sql-x.yaml")
-	configContent := "default_connection: local\n" +
-		"connections:\n" +
+	configContent := "connections:\n" +
 		"  local:\n" +
 		"    driver: sqlite\n" +
 		"    path: " + dbPath + "\n" +
@@ -248,10 +249,10 @@ func TestConfigFileAndEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 默认连接 + 显式 --config。
-	viaDefault := runTest(t, []string{"-e", "SELECT 41 + 1 AS answer", "--config", configPath}, "", nil, nil)
-	if viaDefault.code != ExitSuccess || !strings.Contains(viaDefault.stdout, "| 42") {
-		t.Fatalf("使用默认连接失败：%+v", viaDefault)
+	// 显式 --config 与 --connection 选择命名连接。
+	viaExplicit := runTest(t, []string{"-e", "SELECT 41 + 1 AS answer", "--config", configPath, "--connection", "local"}, "", nil, nil)
+	if viaExplicit.code != ExitSuccess || !strings.Contains(viaExplicit.stdout, "| 42") {
+		t.Fatalf("使用显式命名连接失败：%+v", viaExplicit)
 	}
 
 	// 显式选择另一个连接会失败并指出连接目标。
@@ -267,13 +268,13 @@ func TestConfigFileAndEnvironment(t *testing.T) {
 	}
 
 	// 环境变量 SQL_X_CONFIG 指定配置路径。
-	viaEnv := runTest(t, []string{"-e", "SELECT 1"}, "", map[string]string{"SQL_X_CONFIG": configPath}, nil)
+	viaEnv := runTest(t, []string{"-e", "SELECT 1", "--connection", "local"}, "", map[string]string{"SQL_X_CONFIG": configPath}, nil)
 	if viaEnv.code != ExitSuccess || !strings.Contains(viaEnv.stdout, "1") {
 		t.Fatalf("SQL_X_CONFIG 未生效：%+v", viaEnv)
 	}
 
 	// 自动候选路径。
-	viaAuto := runTest(t, []string{"-e", "SELECT 1"}, "", nil, []string{filepath.Join(dir, "not-there.yaml"), configPath})
+	viaAuto := runTest(t, []string{"-e", "SELECT 1", "--connection", "local"}, "", nil, []string{filepath.Join(dir, "not-there.yaml"), configPath})
 	if viaAuto.code != ExitSuccess || !strings.Contains(viaAuto.stdout, "1") {
 		t.Fatalf("自动候选配置未生效：%+v", viaAuto)
 	}
@@ -287,7 +288,7 @@ func TestConfigFileAndEnvironment(t *testing.T) {
 		"SQL_X_PROFILE":    "missing",
 		"SQL_X_CONNECTION": "missing",
 	}
-	viaIgnored := runTest(t, []string{"-e", "SELECT 1"}, "", ignoredEnv, nil)
+	viaIgnored := runTest(t, []string{"-e", "SELECT 1", "--connection", "local"}, "", ignoredEnv, nil)
 	if viaIgnored.code != ExitSuccess {
 		t.Fatalf("其他环境变量不应生效：%+v", viaIgnored)
 	}
@@ -297,7 +298,7 @@ func TestConfigFileAndEnvironment(t *testing.T) {
 	if err := os.WriteFile(badConfig, []byte("connections: [\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bad := runTest(t, []string{"-e", "SELECT 1", "--config", badConfig}, "", nil, nil)
+	bad := runTest(t, []string{"-e", "SELECT 1", "--config", badConfig, "--connection", "local"}, "", nil, nil)
 	if bad.code != ExitFailure || bad.stdout != "" || !strings.Contains(bad.stderr, "解析配置文件") || !strings.Contains(bad.stderr, badConfig) {
 		t.Fatalf("损坏配置的错误处理不符合预期：%+v", bad)
 	}
@@ -308,8 +309,7 @@ func TestCLIDriverIgnoresConflictingAutoConfig(t *testing.T) {
 
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "sql-x.yaml")
-	configContent := "default_connection: local-postgres\n" +
-		"connections:\n" +
+	configContent := "connections:\n" +
 		"  local-postgres:\n" +
 		"    driver: postgres\n" +
 		"    host: 127.0.0.1\n" +
@@ -328,7 +328,7 @@ func TestCLIDriverIgnoresConflictingAutoConfig(t *testing.T) {
 		"-e", "SELECT 1 AS n", "--driver", "sqlite", "--path", ":memory:",
 	}, "", nil, []string{configPath})
 	if got.code != ExitSuccess || !strings.Contains(got.stdout, "| 1") {
-		t.Fatalf("命令行 SQLite 连接不应受默认 postgres 配置影响：%+v", got)
+		t.Fatalf("命令行 SQLite 连接不应受自动配置影响：%+v", got)
 	}
 
 	// 显式 --connection 与命令行驱动冲突时报错。
@@ -340,16 +340,16 @@ func TestCLIDriverIgnoresConflictingAutoConfig(t *testing.T) {
 		t.Fatalf("显式连接与驱动冲突应报错：%+v", conflict)
 	}
 
-	// --no-config 完全忽略损坏的配置文件和 SQL_X_CONFIG。
+	// 未传 --connection 时不读取配置，即使自动配置损坏且 SQL_X_CONFIG 指向它。
 	badConfig := filepath.Join(dir, "bad.yaml")
 	if err := os.WriteFile(badConfig, []byte("connections: [\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ignored := runTest(t, []string{
-		"-e", "SELECT 2 AS n", "--no-config", "--driver", "sqlite", "--path", ":memory:",
+		"-e", "SELECT 2 AS n", "--driver", "sqlite", "--path", ":memory:",
 	}, "", map[string]string{"SQL_X_CONFIG": badConfig}, []string{badConfig})
 	if ignored.code != ExitSuccess || !strings.Contains(ignored.stdout, "| 2") {
-		t.Fatalf("--no-config 应忽略配置：%+v", ignored)
+		t.Fatalf("临时命令行连接应忽略配置：%+v", ignored)
 	}
 }
 
@@ -445,11 +445,11 @@ func TestSQLValidationHappensBeforeConnecting(t *testing.T) {
 	if err := os.WriteFile(badConfig, []byte("unknown_field: 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	badCfgRun := runTest(t, []string{"-e", "SELECT 1", "--config", badConfig, "--driver", "sqlite", "--path", missingDB}, "", nil, nil)
+	badCfgRun := runTest(t, []string{"-e", "SELECT 1", "--config", badConfig, "--connection", "dev", "--driver", "sqlite", "--path", missingDB}, "", nil, nil)
 	if badCfgRun.code != ExitFailure || !strings.Contains(badCfgRun.stderr, "解析配置文件") {
 		t.Fatalf("配置错误应先于连接报出：%+v", badCfgRun)
 	}
-	// 命令行传入完整连接参数时，损坏的显式配置文件仍然不能被忽略。
+	// 显式指定连接时，损坏的配置文件不能被忽略。
 	if strings.Contains(badCfgRun.stderr, "无法访问 SQLite") {
 		t.Fatalf("损坏配置应先于连接报出：%q", badCfgRun.stderr)
 	}

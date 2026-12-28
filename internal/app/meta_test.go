@@ -188,8 +188,7 @@ func TestInteractiveMetaConnectionsAndConnect(t *testing.T) {
 	prepareSQLiteDatabase(t, dbA, `CREATE TABLE alpha_table (id INTEGER)`)
 	prepareSQLiteDatabase(t, dbB, `CREATE TABLE beta_table (id INTEGER)`)
 	configPath := filepath.Join(dir, "sql-x.yaml")
-	configData := `default_connection: alpha
-connections:
+	configData := `connections:
   alpha:
     driver: sqlite
     path: ` + dbA + `
