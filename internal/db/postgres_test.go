@@ -34,8 +34,8 @@ func TestPostgresConnConfig(t *testing.T) {
 	if pgConfig.ConnectTimeout != 7*time.Second {
 		t.Fatalf("ConnectTimeout = %s", pgConfig.ConnectTimeout)
 	}
-	if pgConfig.DefaultQueryExecMode != pgx.QueryExecModeSimpleProtocol {
-		t.Fatalf("DefaultQueryExecMode = %v，期望简单查询协议", pgConfig.DefaultQueryExecMode)
+	if pgConfig.DefaultQueryExecMode != pgx.QueryExecModeExec {
+		t.Fatalf("DefaultQueryExecMode = %v，期望扩展查询协议 QueryExecModeExec", pgConfig.DefaultQueryExecMode)
 	}
 
 	// prefer 在没有 CA 时应能生成 TLS 配置及明文回退。

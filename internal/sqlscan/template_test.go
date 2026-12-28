@@ -146,6 +146,22 @@ func TestSubstituteSkipsCommentsAndSpecialLiterals(t *testing.T) {
 	}
 }
 
+func TestSubstituteSkipsNonASCIIDollarQuote(t *testing.T) {
+	t.Parallel()
+
+	postgres := newTestScanner(t, DialectPostgres)
+	got, err := postgres.Substitute("SELECT $标签$ ${inside} $标签$, ${outside}", map[string]string{"outside": "1"})
+	if err != nil {
+		t.Fatalf("Substitute() 返回错误：%v", err)
+	}
+	if got != "SELECT $标签$ ${inside} $标签$, 1" {
+		t.Fatalf("Substitute() = %q", got)
+	}
+	if _, err = postgres.Substitute("SELECT $标签$ ${inside} $标签$", map[string]string{"inside": "1"}); err == nil || !strings.Contains(err.Error(), "未在 SQL 中使用") {
+		t.Fatalf("dollar quote 内的占位符不应计为已使用：%v", err)
+	}
+}
+
 func TestSubstituteMySQLExecutableComment(t *testing.T) {
 	t.Parallel()
 

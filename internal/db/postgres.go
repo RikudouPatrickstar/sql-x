@@ -57,8 +57,9 @@ func postgresConnConfig(cfg Config) (*pgx.ConnConfig, error) {
 		return nil, fmt.Errorf("无效的 PostgreSQL 连接设置：%w", err)
 	}
 	pgConfig.ConnectTimeout = cfg.ConnectTimeout
-	// sql-x 每次只执行一条无参数的 SQL，使用简单查询协议避免服务端预编译。
-	pgConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	// 使用扩展查询协议，让服务端协议层拒绝一次执行多条语句，作为只读检查
+	// 之外的纵深防御。QueryExecModeExec 使用未命名预编译语句，不保留缓存。
+	pgConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	return pgConfig, nil
 }
 

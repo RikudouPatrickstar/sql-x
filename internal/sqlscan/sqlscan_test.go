@@ -189,6 +189,69 @@ func dialectForCompleteCase(name string) Dialect {
 	}
 }
 
+func TestPostgresNonASCIIDollarQuote(t *testing.T) {
+	t.Parallel()
+
+	scanner := newTestScanner(t, DialectPostgres)
+
+	for _, sql := range []string{
+		"SELECT $标签$ DELETE $标签$",
+		"SELECT $标签$; DROP TABLE pwned $标签$",
+		"SELECT $标签$'$标签$ FROM t",
+		"SELECT $标签$ DELETE $标签$, $$ UPDATE $$",
+	} {
+		if err := scanner.CheckReadOnly(sql, ReadOnlyOptions{}); err != nil {
+			t.Errorf("应允许只读语句 %q：%v", sql, err)
+		}
+		if got, err := scanner.Normalize(sql); err != nil || got != sql {
+			t.Errorf("Normalize(%q) = %q, %v", sql, got, err)
+		}
+	}
+
+	// 非 ASCII 标签内是完整 dollar-quoted 字符串，后续单引号不能隐藏分号和写语句。
+	for _, sql := range []string{
+		"SELECT $标签$'$标签$; DROP TABLE pwned; --",
+		"SELECT $标签$a; b$标签$; DROP TABLE pwned",
+	} {
+		if err := scanner.CheckReadOnly(sql, ReadOnlyOptions{}); err == nil {
+			t.Errorf("应拒绝包含第二条语句的输入 %q", sql)
+		}
+		if _, err := scanner.Normalize(sql); err == nil {
+			t.Errorf("Normalize(%q) 应拒绝多条语句", sql)
+		}
+	}
+
+	if !scanner.IsComplete("SELECT $标签$a; b$标签$;") {
+		t.Fatal("闭合的非 ASCII dollar quote 应判定输入完整")
+	}
+	if scanner.IsComplete("SELECT $标签$a; b$标签$") {
+		t.Fatal("缺少分号时不应判定输入完整")
+	}
+	if scanner.IsComplete("SELECT $标签$a; b") {
+		t.Fatal("未闭合的非 ASCII dollar quote 不应判定输入完整")
+	}
+}
+
+func TestNonASCIIIdentifiersAreNotKeywords(t *testing.T) {
+	t.Parallel()
+
+	for _, dialect := range []Dialect{DialectGeneric, DialectPostgres, DialectMySQL, DialectSQLite, DialectSQLServer, DialectOracle} {
+		scanner := newTestScanner(t, dialect)
+		for _, sql := range []string{
+			"SELECT 1 AS 更新update",
+			"SELECT 表insert FROM t",
+			"SELECT 更新update, 表insert FROM t",
+		} {
+			if err := scanner.CheckReadOnly(sql, ReadOnlyOptions{}); err != nil {
+				t.Errorf("%s 不应把含非 ASCII 的标识符误判为关键字 %q：%v", dialect, sql, err)
+			}
+			if info := scanner.Analyze(sql); info.FirstKeyword != "SELECT" || info.MainKeyword != "SELECT" {
+				t.Errorf("%s Analyze(%q) = %+v", dialect, sql, info)
+			}
+		}
+	}
+}
+
 func TestNormalizeRejectsInvalidInput(t *testing.T) {
 	t.Parallel()
 

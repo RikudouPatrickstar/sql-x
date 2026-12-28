@@ -503,11 +503,18 @@ func (s *Scanner) lexTokens(sql string) []token {
 
 		if s.isWordStart(b) {
 			start := i
-			i++
-			for i < length && s.isWordContinue(bytes[i]) {
+			i = advanceWordChar(bytes, i)
+			for i < length {
+				if bytes[i] >= utf8.RuneSelf {
+					i = advanceWordChar(bytes, i)
+					continue
+				}
+				if !s.isWordContinue(bytes[i]) {
+					break
+				}
 				i++
 			}
-			tokens = append(tokens, token{kind: tokenWord, value: strings.ToUpper(string(bytes[start:i]))})
+			tokens = append(tokens, token{kind: tokenWord, value: asciiUpper(string(bytes[start:i]))})
 			continue
 		}
 
@@ -529,11 +536,43 @@ func (s *Scanner) lexTokens(sql string) []token {
 }
 
 func (s *Scanner) isWordStart(b byte) bool {
-	return isASCIIAlpha(b) || b == '_' || strings.IndexByte(s.rules.wordStartExtra, b) >= 0
+	return isASCIIAlpha(b) || b == '_' || b >= utf8.RuneSelf ||
+		strings.IndexByte(s.rules.wordStartExtra, b) >= 0
 }
 
 func (s *Scanner) isWordContinue(b byte) bool {
-	return isASCIIAlphaNumeric(b) || b == '_' || strings.IndexByte(s.rules.wordContinueExtra, b) >= 0
+	return isASCIIAlphaNumeric(b) || b == '_' || b >= utf8.RuneSelf ||
+		strings.IndexByte(s.rules.wordContinueExtra, b) >= 0
+}
+
+// advanceWordChar 返回跳过 offset 处一个标识符词法字符后的偏移量。非 ASCII
+// 字符按完整 UTF-8 字符前进；非法字节也至少前进 1 字节，避免扫描停滞。
+func advanceWordChar(bytes []byte, offset int) int {
+	if bytes[offset] < utf8.RuneSelf {
+		return offset + 1
+	}
+	_, size := utf8.DecodeRune(bytes[offset:])
+	if size <= 0 {
+		return offset + 1
+	}
+	return offset + size
+}
+
+// asciiUpper 只把 ASCII 小写字母转换为大写。非 ASCII 字符保持原样，避免把
+// 其他语言字符折叠成 ASCII 关键字。
+func asciiUpper(text string) string {
+	bytes := []byte(text)
+	changed := false
+	for i, b := range bytes {
+		if b >= 'a' && b <= 'z' {
+			bytes[i] = b - ('a' - 'A')
+			changed = true
+		}
+	}
+	if !changed {
+		return text
+	}
+	return string(bytes)
 }
 
 // writeKeywords 是查询类语句中不允许出现的关键字。它们可能来自数据修改 CTE、
@@ -1162,9 +1201,9 @@ func scanBracketed(bytes []byte, start int) (int, bool) {
 // token。类似 $1 的占位符不会被识别。
 func scanDollarQuoted(bytes []byte, start int) (int, bool, bool) {
 	tagEnd := start + 1
-	if tagEnd < len(bytes) && (isASCIIAlpha(bytes[tagEnd]) || bytes[tagEnd] == '_') {
+	if tagEnd < len(bytes) && isDollarTagStart(bytes[tagEnd]) {
 		tagEnd++
-		for tagEnd < len(bytes) && (isASCIIAlphaNumeric(bytes[tagEnd]) || bytes[tagEnd] == '_') {
+		for tagEnd < len(bytes) && isDollarTagContinue(bytes[tagEnd]) {
 			tagEnd++
 		}
 	}
@@ -1180,6 +1219,19 @@ func scanDollarQuoted(bytes []byte, start int) (int, bool, bool) {
 		}
 	}
 	return len(bytes), true, false
+}
+
+// isDollarTagStart 判断字节是否可以作为 PostgreSQL dollar-quote 标签的首
+// 字符。PostgreSQL 允许未加引号标识符使用非 ASCII 字符，这里按字节 >= 0x80
+// 接受非 ASCII 字符并保持既有 UTF-8 单字节扫描方式。
+func isDollarTagStart(b byte) bool {
+	return isASCIIAlpha(b) || b == '_' || b >= utf8.RuneSelf
+}
+
+// isDollarTagContinue 判断字节是否可以作为 dollar-quote 标签的后续字符。
+// 标签内不允许出现 $。
+func isDollarTagContinue(b byte) bool {
+	return isASCIIAlphaNumeric(b) || b == '_' || b >= utf8.RuneSelf
 }
 
 func isASCIIWhitespace(b byte) bool {
