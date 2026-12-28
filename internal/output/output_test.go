@@ -64,6 +64,8 @@ func TestNewPlan(t *testing.T) {
 		"jsonl":    FormatJSONL,
 		"ndjson":   FormatJSONL,
 		"markdown": FormatMarkdown,
+		"insert":   FormatInsert,
+		" INSERT ": FormatInsert,
 	} {
 		plan, err := NewPlan(raw, true, "", false, false)
 		if err != nil {
@@ -419,8 +421,14 @@ func TestWriteErrorsAreReturned(t *testing.T) {
 	t.Parallel()
 
 	result := sampleResult()
-	for _, format := range []Format{FormatTable, FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown} {
-		err := WriteResult(failingWriter{}, result, Plan{Format: format, IncludeHeader: true})
+	for _, format := range []Format{FormatTable, FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown, FormatInsert} {
+		plan := Plan{Format: format, IncludeHeader: true}
+		if format == FormatInsert {
+			plan.Dialect = "postgres"
+			plan.InsertTable = "users"
+			plan.InsertBatch = 1
+		}
+		err := WriteResult(failingWriter{}, result, plan)
 		if err == nil || !strings.Contains(err.Error(), "写入失败") {
 			t.Errorf("格式 %s 应返回写入错误，实际：%v", format, err)
 		}
@@ -442,7 +450,10 @@ func TestStreamWriterMatchesWriteResult(t *testing.T) {
 		{"零行结果集", &db.Result{Columns: []string{"id", "name"}}},
 	}
 	for _, tt := range results {
-		for _, format := range []Format{FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown} {
+		for _, format := range []Format{FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown, FormatInsert} {
+			if format == FormatInsert && tt.name == "重复列名" {
+				continue
+			}
 			t.Run(tt.name+"_"+string(format), func(t *testing.T) {
 				t.Parallel()
 				for _, includeHeader := range []bool{true, false} {
@@ -450,6 +461,11 @@ func TestStreamWriterMatchesWriteResult(t *testing.T) {
 						continue
 					}
 					plan := Plan{Format: format, IncludeHeader: includeHeader}
+					if format == FormatInsert {
+						plan.Dialect = "postgres"
+						plan.InsertTable = "users"
+						plan.InsertBatch = 1
+					}
 					var want bytes.Buffer
 					if err := WriteResult(&want, tt.result, plan); err != nil {
 						t.Fatalf("WriteResult() 返回错误：%v", err)
@@ -491,7 +507,7 @@ func TestStreamWriterFormats(t *testing.T) {
 	if SupportsStreaming(FormatTable) {
 		t.Fatal("table 不应支持流式输出")
 	}
-	for _, format := range []Format{FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown} {
+	for _, format := range []Format{FormatCSV, FormatTSV, FormatJSON, FormatJSONL, FormatMarkdown, FormatInsert} {
 		if !SupportsStreaming(format) {
 			t.Errorf("%s 应支持流式输出", format)
 		}

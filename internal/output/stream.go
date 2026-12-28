@@ -37,6 +37,8 @@ func NewStreamWriter(w io.Writer, plan Plan) (StreamWriter, error) {
 		return &jsonlStreamWriter{w: w}, nil
 	case FormatMarkdown:
 		return &markdownStreamWriter{w: w}, nil
+	case FormatInsert:
+		return newInsertStreamWriter(w, plan), nil
 	case FormatTable:
 		return nil, fmt.Errorf("table 格式需要完整结果，不支持流式输出")
 	default:

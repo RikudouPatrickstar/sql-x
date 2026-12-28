@@ -1,5 +1,5 @@
-// Package output 负责把查询结果渲染为对齐表格、CSV、TSV、JSON、JSONL 或
-// Markdown，并决定输出去向。
+// Package output 负责把查询结果渲染为对齐表格、CSV、TSV、JSON、JSONL、
+// Markdown 或 INSERT 语句，并决定输出去向。
 package output
 
 import (
@@ -15,6 +15,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"sql-x/internal/db"
+	"sql-x/internal/sqlscan"
 )
 
 // Format 表示输出格式。
@@ -27,6 +28,7 @@ const (
 	FormatJSON     Format = "json"
 	FormatJSONL    Format = "jsonl"
 	FormatMarkdown Format = "markdown"
+	FormatInsert   Format = "insert"
 )
 
 var allFormats = []Format{
@@ -36,6 +38,7 @@ var allFormats = []Format{
 	FormatJSON,
 	FormatJSONL,
 	FormatMarkdown,
+	FormatInsert,
 }
 
 // ParseFormat 解析输出格式，接受 ndjson 作为 jsonl 的别名。
@@ -53,17 +56,24 @@ func ParseFormat(raw string) (Format, error) {
 		return FormatJSONL, nil
 	case "markdown":
 		return FormatMarkdown, nil
+	case "insert":
+		return FormatInsert, nil
 	default:
-		return "", fmt.Errorf("未知的输出格式 %q（可选值：table、csv、tsv、json、jsonl、ndjson、markdown）", raw)
+		return "", fmt.Errorf("未知的输出格式 %q（可选值：table、csv、tsv、json、jsonl、ndjson、markdown、insert）", raw)
 	}
 }
 
-// Plan 是经过校验的输出计划。
+// Plan 是经过校验的输出计划。Dialect、InsertTable 和 InsertBatch 仅用于
+// insert 格式。
 type Plan struct {
 	Format        Format
 	OutputPath    string
 	WriteToFile   bool
 	IncludeHeader bool
+
+	Dialect     sqlscan.Dialect
+	InsertTable string
+	InsertBatch int
 }
 
 // NewPlan 根据命令行输出选项确定实际格式与目标位置，未指定格式时默认 table。
@@ -136,6 +146,8 @@ func WriteResult(w io.Writer, result *db.Result, plan Plan) error {
 		return writeJSONL(w, result)
 	case FormatMarkdown:
 		return writeMarkdown(w, result)
+	case FormatInsert:
+		return writeInsert(w, result, plan)
 	default:
 		return fmt.Errorf("不支持的输出格式 %q", plan.Format)
 	}
