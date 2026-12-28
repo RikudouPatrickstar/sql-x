@@ -2,12 +2,15 @@ package db
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"sql-x/internal/sqlscan"
 )
@@ -194,25 +197,164 @@ func (c *safeConnection) Indexes(ctx context.Context, schema, table string) ([]I
 	return infos, redactError(err, c.password)
 }
 
-// redactError 把错误文本中可能出现的密码替换为 ***。除了原始密码，还会处理
-// 拼接到连接字符串时常见的 URL 转义形式。错误不包含密码时保持原样，以便上层
-// 继续使用 errors.Is 判断错误类型。
+// minGlobalRedactionLength 是允许在整段错误文本中做全局子串替换的最小密码
+// 长度。过短的密码容易与主机、端口、SQLSTATE 等无关文本重合，只在明确的
+// 凭据结构中替换。
+const minGlobalRedactionLength = 4
+
+var (
+	urlCredentialPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://)([^\s/]*@)`)
+	passwordFieldPattern = regexp.MustCompile(`(?i)\b(password|passwd)[ \t]*=[ \t]*`)
+)
+
+// redactedError 保留原始错误链，同时对外提供脱敏后的错误文本。
+type redactedError struct {
+	message string
+	cause   error
+}
+
+func (e *redactedError) Error() string {
+	return e.message
+}
+
+func (e *redactedError) Unwrap() error {
+	return e.cause
+}
+
+// redactError 把错误文本中可能出现的密码替换为 ***。先对足够长的密码做原始
+// 形式和 URL 转义形式替换，再按 URL userinfo 和 password/passwd 字段结构
+// 替换，避免短密码破坏主机、端口或错误码等无关文本。错误不包含密码时保持
+// 原样，发生脱敏时保留原始错误链以便上层继续使用 errors.Is。
 func redactError(err error, password string) error {
 	if err == nil || password == "" {
 		return err
 	}
-	message := err.Error()
-	changed := false
-	for _, secret := range passwordVariants(password) {
-		if secret != "" && strings.Contains(message, secret) {
-			message = strings.ReplaceAll(message, secret, "***")
-			changed = true
-		}
-	}
-	if !changed {
+	original := err.Error()
+	message := redactRawSecret(original, password)
+	message = redactURLCredentials(message)
+	message = redactPasswordFields(message)
+	if message == original {
 		return err
 	}
-	return errors.New(message)
+	return &redactedError{message: message, cause: err}
+}
+
+// redactRawSecret 替换原始错误中直接出现的完整密码及其常见 URL 转义形式。
+// 短密码跳过全局替换，只由后续结构化规则处理。
+func redactRawSecret(message, password string) string {
+	if utf8.RuneCountInString(password) < minGlobalRedactionLength {
+		return message
+	}
+	variants := passwordVariants(password)
+	sort.Slice(variants, func(i, j int) bool {
+		return len(variants[i]) > len(variants[j])
+	})
+	for _, secret := range variants {
+		if secret != "" {
+			message = strings.ReplaceAll(message, secret, "***")
+		}
+	}
+	return message
+}
+
+// redactURLCredentials 只替换 URL userinfo 中冒号后的密码部分，保留用户名、
+// 主机、端口和路径。
+func redactURLCredentials(text string) string {
+	matches := urlCredentialPattern.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var out strings.Builder
+	last := 0
+	for _, match := range matches {
+		schemeStart, schemeEnd := match[2], match[3]
+		infoStart, infoEnd := match[4], match[5]
+		out.WriteString(text[last:schemeStart])
+		out.WriteString(text[schemeStart:schemeEnd])
+
+		info := text[infoStart:infoEnd]
+		at := strings.LastIndexByte(info, '@')
+		userinfo := info[:at]
+		if colon := strings.IndexByte(userinfo, ':'); colon >= 0 {
+			out.WriteString(userinfo[:colon+1])
+			out.WriteString("***")
+		} else {
+			out.WriteString(userinfo)
+		}
+		out.WriteString(info[at:])
+		last = infoEnd
+	}
+	out.WriteString(text[last:])
+	return out.String()
+}
+
+// redactPasswordFields 替换 key=value 形式中 password/passwd 字段的值，
+// 支持带单引号或双引号的值，并避免影响前后的其他字段。
+func redactPasswordFields(text string) string {
+	matches := passwordFieldPattern.FindAllStringIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var out strings.Builder
+	last := 0
+	for _, match := range matches {
+		if match[0] < last {
+			continue
+		}
+		out.WriteString(text[last:match[0]])
+		out.WriteString(text[match[0]:match[1]])
+		start := match[1]
+		if start >= len(text) {
+			last = start
+			continue
+		}
+		quote := text[start]
+		if quote == '\'' || quote == '"' {
+			out.WriteByte(quote)
+			out.WriteString("***")
+			out.WriteByte(quote)
+			if end := closingQuote(text, start+1, quote); end >= 0 {
+				last = end + 1
+			} else {
+				last = len(text)
+			}
+			continue
+		}
+		if end := passwordFieldValueEnd(text, start); end > start {
+			out.WriteString("***")
+			last = end
+		} else {
+			last = start
+		}
+	}
+	out.WriteString(text[last:])
+	return out.String()
+}
+
+func closingQuote(text string, start int, quote byte) int {
+	escaped := false
+	for i := start; i < len(text); i++ {
+		switch {
+		case escaped:
+			escaped = false
+		case text[i] == '\\':
+			escaped = true
+		case text[i] == quote:
+			return i
+		}
+	}
+	return -1
+}
+
+func passwordFieldValueEnd(text string, start int) int {
+	for i := start; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if unicode.IsSpace(r) || strings.ContainsRune("&;,)]}\"'`#>", r) {
+			return i
+		}
+		i += size
+	}
+	return len(text)
 }
 
 func passwordVariants(password string) []string {
