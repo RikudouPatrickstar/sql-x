@@ -308,6 +308,15 @@ func TestInsertDuplicateColumnsAndPostgresNul(t *testing.T) {
 	if strings.Contains(out, "bad") || strings.Contains(out, "\x00") {
 		t.Fatalf("报错时不应输出损坏的 SQL：%q", out)
 	}
+	for _, dialect := range []sqlscan.Dialect{sqlscan.DialectSQLite, sqlscan.DialectSQLServer, sqlscan.DialectOracle} {
+		if out, err := renderInsert(t, nul, dialect, "users", 2); err == nil || !strings.Contains(err.Error(), "NUL") {
+			t.Fatalf("方言 %s 的 NUL 文本应返回错误：out=%q err=%v", dialect, out, err)
+		}
+	}
+	mysqlOut, err := renderInsert(t, nul, sqlscan.DialectMySQL, "users", 2)
+	if err != nil || !strings.Contains(mysqlOut, "'bad\\0value'") {
+		t.Fatalf("MySQL 应把 NUL 转义为 \\0：out=%q err=%v", mysqlOut, err)
+	}
 }
 
 func TestInsertStreamWriterErrors(t *testing.T) {

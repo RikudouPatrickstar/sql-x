@@ -491,17 +491,17 @@ INSERT INTO "public"."users" ("id", "name") VALUES (1, 'Alice'), (2, 'Bob');
   | 驱动/方言 | 文本字面量规则 |
   | --- | --- |
   | `postgres` | 单引号双写；值含反斜杠时改用 `E'...'`，并转义反斜杠和控制字符，不依赖 `standard_conforming_strings`。文本值含 NUL 字节（`0x00`）时报错并说明行号和列名，不输出坏 SQL |
-  | `mysql`、`mariadb` | 单引号双写，反斜杠转义为 `\\`，控制字符转义为 `\n`、`\r`、`\0`、`\Z`、`\t`、`\b` 等 |
-  | `sqlite`、`oracle` | 只把单引号双写 |
-  | `sqlserver` | 单引号双写；值含非 ASCII 字符时加 `N` 前缀 |
+  | `mysql`、`mariadb` | 单引号双写，反斜杠转义为 `\\`，控制字符转义为 `\n`、`\r`、`\0`、`\Z`、`\t`、`\b` 等（包含 NUL 字节） |
+  | `sqlite`、`oracle` | 只把单引号双写。文本值含 NUL 字节时报错，不输出坏 SQL |
+  | `sqlserver` | 单引号双写；值含非 ASCII 字符时加 `N` 前缀。文本值含 NUL 字节时报错，不输出坏 SQL |
 
 - 二进制值（`KindBinary`）按方言输出：`postgres` 为 `'\x<小写十六进制>'::bytea`，`mysql`、`mariadb` 和 `sqlite` 为 `X'<大写十六进制>'`，`sqlserver` 为 `0x<大写十六进制>`，`oracle` 为 `HEXTORAW('<大写十六进制>')`。
-- 结果集中存在重复列名时开始写出前报错，并提示在查询中使用 `AS` 为列起别名。空结果集和无行集不写任何输出。`--output`、`--output -` 和 `--max-rows` 对 `insert` 正常生效，`--no-header` 不能与 `insert` 一起使用，交互模式也不支持 `insert`。
+- 结果集中存在重复列名时开始写出前报错，并提示在查询中使用 `AS` 为列起别名。MySQL、MariaDB、SQLite 和 SQL Server 的列名不区分大小写，仅大小写不同的列名也会被视为重复；PostgreSQL 和 Oracle 的带引号列名区分大小写。空结果集和无行集不写任何输出。`--output`、`--output -` 和 `--max-rows` 对 `insert` 正常生效，`--no-header` 不能与 `insert` 一起使用，交互模式也不支持 `insert`。
 - 已知限制：
   - 列类型元数据由数据库驱动按查询结果提供。类型名为空（如表达式列）或不在上述数值、布尔列表中的类型按字符串字面量输出，依赖目标列类型转换回原值；例如 `Oracle` 的 `DATE` 文本转换受 `NLS_DATE_FORMAT` 等 NLS 参数影响。
   - 部分数据库会把别名类型归一化为底层类型，例如 MySQL/MariaDB 的 `BOOL`/`BOOLEAN` 通常由驱动报告为 `TINYINT`，此时按数值列输出 `1`/`0`，目标列仍可正常还原。
   - MySQL/MariaDB 在服务器启用 `NO_BACKSLASH_ESCAPES` 时，生成的反斜杠转义可能被按字面处理，导致数据与预期不一致。
-  - PostgreSQL 文本值不能包含 NUL 字节，遇到时会返回错误而不是生成无法执行的 SQL。
+  - PostgreSQL 文本值不能包含 NUL 字节，遇到时会返回错误而不是生成无法执行的 SQL。除 MySQL/MariaDB 会转义为 `\0` 外，其他方言遇到 NUL 字节都会报错。
 
 ## 实现说明与限制
 

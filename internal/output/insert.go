@@ -433,11 +433,11 @@ func booleanLiteral(value, trueLiteral, falseLiteral string) (string, bool) {
 }
 
 func insertTextLiteral(dialect sqlscan.Dialect, value, column string, rowNumber int) (string, error) {
+	if dialect != sqlscan.DialectMySQL && dialect != sqlscan.DialectMariaDB && strings.IndexByte(value, 0) >= 0 {
+		return "", fmt.Errorf("第 %d 行第 %q 列的文本值包含 NUL 字节（0x00），%s 文本字面量无法表示", rowNumber, column, insertDialectLabel(dialect))
+	}
 	switch dialect {
 	case sqlscan.DialectPostgres:
-		if strings.IndexByte(value, 0) >= 0 {
-			return "", fmt.Errorf("第 %d 行第 %q 列的文本值包含 NUL 字节（0x00），PostgreSQL 文本字面量无法表示", rowNumber, column)
-		}
 		if strings.IndexByte(value, '\\') >= 0 {
 			return "E'" + escapePostgresEscapeString(value) + "'", nil
 		}
@@ -454,6 +454,22 @@ func insertTextLiteral(dialect sqlscan.Dialect, value, column string, rowNumber 
 		return "'" + strings.ReplaceAll(value, "'", "''") + "'", nil
 	default:
 		return "", fmt.Errorf("insert 格式不支持方言 %q", dialect)
+	}
+}
+
+// insertDialectLabel 返回错误信息中使用的方言名称。
+func insertDialectLabel(dialect sqlscan.Dialect) string {
+	switch dialect {
+	case sqlscan.DialectPostgres:
+		return "PostgreSQL"
+	case sqlscan.DialectSQLite:
+		return "SQLite"
+	case sqlscan.DialectSQLServer:
+		return "SQL Server"
+	case sqlscan.DialectOracle:
+		return "Oracle"
+	default:
+		return "SQL"
 	}
 }
 

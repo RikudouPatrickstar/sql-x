@@ -132,8 +132,8 @@ INSERT 输出：
   X'...'，sqlserver 为 0x...，oracle 为 HEXTORAW('...')。
   已知限制：类型名为空（例如表达式列）或不在支持列表时按字符串字面量输出，
   依赖目标列隐式转换，仍可用于跨库导入；MySQL 服务器启用 NO_BACKSLASH_ESCAPES
-  时反斜杠转义可能失效；Oracle DATE 的文本转换受 NLS 参数影响；postgres
-  文本值包含 NUL 字节时会返回错误且不输出该行 SQL。
+  时反斜杠转义可能失效；Oracle DATE 的文本转换受 NLS 参数影响；除 MySQL/MariaDB
+  会把 NUL 转义为 \\0 外，其他方言文本值包含 NUL 字节时会返回错误且不输出该行 SQL。
 
 连接与配置：
   -c, --config <FILE>              配置文件路径，优先于 SQL_X_CONFIG 和自动查找（需配合 --connection）
