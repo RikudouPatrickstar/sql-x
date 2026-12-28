@@ -292,6 +292,87 @@ func TestOracleMultiByteQQuote(t *testing.T) {
 	}
 }
 
+func TestSQLServerRejectsSemicolonlessBatchStatements(t *testing.T) {
+	t.Parallel()
+
+	sqlserver := newTestScanner(t, DialectSQLServer)
+
+	requiredKeywords := []string{
+		"EXEC", "EXECUTE", "INSERT", "UPDATE", "DELETE", "MERGE", "DECLARE", "SET",
+		"USE", "CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE", "DENY",
+		"BACKUP", "RESTORE", "DBCC", "KILL", "WAITFOR", "RAISERROR", "PRINT",
+		"BEGIN", "COMMIT", "ROLLBACK", "IF", "ELSE", "WHILE", "GOTO", "RETURN",
+		"BULK", "SHUTDOWN", "CHECKPOINT", "RECONFIGURE", "ENABLE", "DISABLE",
+	}
+	for _, keyword := range requiredKeywords {
+		sql := "SELECT 1 AS a " + keyword + " rest"
+		err := sqlserver.CheckReadOnly(sql, ReadOnlyOptions{})
+		if err == nil {
+			t.Errorf("应拒绝省略分号的多条语句 %q", sql)
+			continue
+		}
+		if !strings.Contains(err.Error(), "--allow-write") {
+			t.Errorf("拒绝 %q 时应提示 --allow-write，实际：%v", sql, err)
+		}
+		if !strings.Contains(err.Error(), keyword) {
+			t.Errorf("拒绝 %q 时错误信息应包含关键字，实际：%v", sql, err)
+		}
+	}
+
+	rejects := []string{
+		"SELECT 1 AS a EXEC('CREATE TABLE dbo.sqlx_pwned (id int)')",
+		"SELECT 1 EXECUTE sp_executesql N'SELECT 1'",
+		"SELECT 1 DECLARE @x int",
+		"SELECT 1 SET @x = 1",
+		"SELECT 1 IF 1 = 1 SELECT 2",
+		"SELECT 1 ELSE SELECT 2",
+		"SELECT CASE WHEN 1 = 1 THEN 1 ELSE 2 END ELSE SELECT 3",
+		"SELECT 1 SELECT 2",
+		"WITH cte AS (SELECT 1 AS x) SELECT * FROM cte EXEC('DROP TABLE t')",
+		"SELECT CASE WHEN 1 = 1 THEN 1 ELSE 2 END EXEC('DROP TABLE t')",
+	}
+	for _, sql := range rejects {
+		err := sqlserver.CheckReadOnly(sql, ReadOnlyOptions{})
+		if err == nil {
+			t.Errorf("应拒绝 SQL Server 省略分号的额外语句 %q", sql)
+			continue
+		}
+		if !strings.Contains(err.Error(), "--allow-write") {
+			t.Errorf("拒绝 %q 时应提示 --allow-write，实际：%v", sql, err)
+		}
+	}
+
+	allows := []string{
+		"SELECT 1 AS a",
+		"SELECT CASE WHEN x = 1 THEN 'a' ELSE 'b' END FROM t",
+		"SELECT CASE WHEN x = 1 THEN CASE WHEN y = 2 THEN 1 ELSE 0 END ELSE 2 END FROM t",
+		"SELECT CASE WHEN x = 1 THEN 1 ELSE 2 END AS v FROM t",
+		"WITH cte AS (SELECT 1 AS x) SELECT * FROM cte",
+		"WITH a AS (SELECT 1 AS x), b (y) AS (SELECT 2) SELECT * FROM a, b",
+		"WITH cte AS (SELECT 1 AS x) SELECT * FROM cte UNION ALL SELECT 2",
+		"SELECT 1 UNION SELECT 2",
+		"SELECT 1 UNION ALL SELECT 2",
+		"SELECT 1 EXCEPT SELECT 2",
+		"SELECT 1 INTERSECT SELECT 2",
+		"SELECT 1 UNION ALL SELECT 2 EXCEPT SELECT 3",
+		"SELECT * FROM (SELECT 1 AS x) AS t",
+		"SELECT (SELECT 1) AS x",
+		"SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u)",
+		"SELECT * FROM t CROSS APPLY (SELECT 1 AS x) c",
+		"SELECT * FROM t OUTER APPLY (SELECT 1 AS x) c",
+		"SELECT * FROM t ORDER BY id OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY",
+		"SELECT SUM(x) OVER (PARTITION BY y ORDER BY z) FROM t",
+		"SELECT * FROM #temp",
+		"SELECT 'EXEC(''DROP TABLE t'')' AS text",
+		"SELECT [EXEC] FROM t",
+	}
+	for _, sql := range allows {
+		if err := sqlserver.CheckReadOnly(sql, ReadOnlyOptions{}); err != nil {
+			t.Errorf("不应误报只读查询 %q：%v", sql, err)
+		}
+	}
+}
+
 func TestNormalizeRejectsInvalidInput(t *testing.T) {
 	t.Parallel()
 

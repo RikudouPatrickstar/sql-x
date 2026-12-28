@@ -44,6 +44,7 @@ type dialectRules struct {
 	dollarQuote             bool
 	escapeStringPrefix      bool
 	oracleQQuote            bool
+	sqlServerBoundaryCheck  bool
 	wordStartExtra          string
 	wordContinueExtra       string
 }
@@ -78,10 +79,11 @@ var dialectRuleMap = map[Dialect]dialectRules{
 		wordContinueExtra: "$",
 	},
 	DialectSQLServer: {
-		nestedBlockComments: true,
-		bracketQuote:        true,
-		wordStartExtra:      "#@",
-		wordContinueExtra:   "#@$",
+		nestedBlockComments:    true,
+		bracketQuote:           true,
+		sqlServerBoundaryCheck: true,
+		wordStartExtra:         "#@",
+		wordContinueExtra:      "#@$",
 	},
 	DialectOracle: {
 		oracleQQuote:      true,
@@ -316,7 +318,7 @@ func (s *Scanner) CheckReadOnly(sql string, opts ReadOnlyOptions) error {
 	default:
 		return fmt.Errorf("一次只能执行一条 SQL 语句")
 	}
-	return checkReadOnlyStatement(statements[0], opts)
+	return s.checkReadOnlyStatement(statements[0], opts)
 }
 
 // StatementInfo 概括一条 SQL 的首个关键字和主语句关键字，供数据库适配器选择
@@ -754,7 +756,7 @@ func transactionDenied(name string) error {
 	return fmt.Errorf("默认不支持事务控制语句（%s），sql-x 每条语句自动提交", name)
 }
 
-func checkReadOnlyStatement(statement []token, opts ReadOnlyOptions) error {
+func (s *Scanner) checkReadOnlyStatement(statement []token, opts ReadOnlyOptions) error {
 	if len(statement) == 0 || !isWord(statement[0]) {
 		return fmt.Errorf("无法识别的语句，请检查拼写")
 	}
@@ -762,7 +764,13 @@ func checkReadOnlyStatement(statement []token, opts ReadOnlyOptions) error {
 
 	switch first {
 	case "SELECT", "WITH", "VALUES", "TABLE":
-		return rejectWriteKeywords(statement, false)
+		if err := rejectWriteKeywords(statement, false); err != nil {
+			return err
+		}
+		if s.rules.sqlServerBoundaryCheck {
+			return rejectSQLServerExtraStatements(statement)
+		}
+		return nil
 	case "EXPLAIN":
 		// Oracle 的 EXPLAIN PLAN FOR 会向计划表写入执行计划。
 		if len(statement) > 1 && isWord(statement[1]) && statement[1].value == "PLAN" {
@@ -890,6 +898,127 @@ func checkCopy(statement []token) error {
 		}
 	}
 	return fmt.Errorf("无法识别的 COPY 语句，请检查拼写")
+}
+
+// sqlServerStatementStartKeywords 是 SQL Server 中不依赖分号即可开始新语句的
+// 关键字。只读查询在括号深度为 0 的位置遇到这些词时拒绝，避免无分号批处理
+// 把写操作隐藏在 SELECT 后面。SELECT 单独处理，以允许 UNION 等查询运算。
+var sqlServerStatementStartKeywords = map[string]struct{}{
+	"EXEC":        {},
+	"EXECUTE":     {},
+	"INSERT":      {},
+	"UPDATE":      {},
+	"DELETE":      {},
+	"MERGE":       {},
+	"DECLARE":     {},
+	"SET":         {},
+	"USE":         {},
+	"CREATE":      {},
+	"ALTER":       {},
+	"DROP":        {},
+	"TRUNCATE":    {},
+	"GRANT":       {},
+	"REVOKE":      {},
+	"DENY":        {},
+	"BACKUP":      {},
+	"RESTORE":     {},
+	"DBCC":        {},
+	"KILL":        {},
+	"WAITFOR":     {},
+	"RAISERROR":   {},
+	"PRINT":       {},
+	"BEGIN":       {},
+	"COMMIT":      {},
+	"ROLLBACK":    {},
+	"IF":          {},
+	"ELSE":        {},
+	"WHILE":       {},
+	"GOTO":        {},
+	"RETURN":      {},
+	"BULK":        {},
+	"SHUTDOWN":    {},
+	"CHECKPOINT":  {},
+	"RECONFIGURE": {},
+	"ENABLE":      {},
+	"DISABLE":     {},
+}
+
+// rejectSQLServerExtraStatements 检查 SQL Server 只读查询中是否存在省略分号
+// 的后续语句。括号内的子查询允许出现任何关键字；CASE 表达式中的 ELSE 以及
+// END 不视为语句起始；UNION、EXCEPT、INTERSECT 后的 SELECT 属于同一查询。
+func rejectSQLServerExtraStatements(statement []token) error {
+	depth := 0
+	caseDepth := 0
+	seenTopLevelSelect := false
+	prevWord := ""
+	prevPrevWord := ""
+
+	for _, tok := range statement {
+		if isSymbol(tok, "(") {
+			depth++
+			continue
+		}
+		if isSymbol(tok, ")") {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth != 0 || tok.kind != tokenWord {
+			continue
+		}
+
+		keyword := tok.value
+		if keyword == "CASE" {
+			caseDepth++
+		} else if keyword == "END" && caseDepth > 0 {
+			caseDepth--
+		}
+
+		inCaseElse := keyword == "ELSE" && caseDepth > 0
+		if !inCaseElse {
+			if _, ok := sqlServerStatementStartKeywords[keyword]; ok {
+				return sqlServerExtraStatementDenied(keyword)
+			}
+			if keyword == "SELECT" {
+				if seenTopLevelSelect && !isUnionContinuation(prevWord, prevPrevWord) {
+					return sqlServerExtraStatementDenied(keyword)
+				}
+				seenTopLevelSelect = true
+			}
+		}
+
+		prevPrevWord = prevWord
+		prevWord = keyword
+	}
+	return nil
+}
+
+// isUnionContinuation 判断当前 SELECT 是否紧跟在集合运算之后。
+func isUnionContinuation(prevWord, prevPrevWord string) bool {
+	switch prevWord {
+	case "UNION", "EXCEPT", "INTERSECT":
+		return true
+	case "ALL":
+		return prevPrevWord == "UNION" || prevPrevWord == "EXCEPT" || prevPrevWord == "INTERSECT"
+	default:
+		return false
+	}
+}
+
+// sqlServerExtraStatementDenied 沿用只读检查的错误风格，说明命中的关键字。
+func sqlServerExtraStatementDenied(keyword string) error {
+	if _, ok := writeKeywords[keyword]; ok {
+		return writeDenied(fmt.Sprintf("检测到写操作（%s）", keyword))
+	}
+	switch keyword {
+	case "EXEC", "EXECUTE":
+		return allowWriteDenied(fmt.Sprintf("%s 可能包含写操作，且 SQL Server 语句之间不能省略分号", keyword))
+	case "DECLARE", "SET", "USE", "PRINT", "RAISERROR", "WAITFOR", "IF", "ELSE", "WHILE", "GOTO", "RETURN", "BEGIN", "COMMIT", "ROLLBACK", "SELECT":
+		return allowWriteDenied(fmt.Sprintf("检测到额外的 SQL Server 语句（%s），语句之间不能省略分号", keyword))
+	default:
+		return allowWriteDenied(fmt.Sprintf("%s 默认不允许，且语句之间不能省略分号", keyword))
+	}
 }
 
 func rejectWriteKeywords(statement []token, includeReplace bool) error {

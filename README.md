@@ -387,6 +387,7 @@ Oracle 使用官方驱动，TCPS 连接始终校验证书链。`require` 只关�
 - 末尾的空白、分号和注释会被移除。开头的注释和优化器提示会保留。扫描器能识别字符串字面量、带引号标识符等结构，不会误删其中的内容。
 - 非交互模式下，SQL 参数替换在规范化和只读检查之前完成，详见“SQL 参数替换”章节。
 - 单次执行（文件、`-e`、标准输入或交互模式一次提交）只允许一条 SQL 语句。空输入、仅含注释的输入以及包含多条语句的输入会被拒绝。非交互模式下这些校验在建立连接前完成。
+- SQL Server 允许语句之间省略分号。只读检查会在括号深度为 0 的位置检测新的语句起始关键字（例如 `EXEC`、`DECLARE`、`SET`、`CREATE` 等）并拒绝，括号内的子查询、`CASE ... END` 以及 `UNION`、`EXCEPT`、`INTERSECT` 后的 `SELECT` 不受影响。
 - 默认只允许只读查询：`SELECT`、只读的 `WITH`、`VALUES`、`TABLE`、`SHOW`、`DESCRIBE`/`DESC`、`EXPLAIN` 以及只读的 `PRAGMA`。写语句会被拒绝并提示添加 `--allow-write`；非交互模式在建立连接前检查，交互模式在每条语句执行前检查。
 - 不在白名单内的语句给出简短建议：
   - `USE`：交互模式提示使用 `\use <数据库|路径>`，非交互模式提示使用 `--database`。
@@ -505,7 +506,7 @@ INSERT INTO "public"."users" ("id", "name") VALUES (1, 'Alice'), (2, 'Bob');
 
 ## 实现说明与限制
 
-- PostgreSQL 使用 `database/sql` 与 `pgx/v5/stdlib` 驱动（简单查询协议）。`bytea` 解码为二进制，`boolean` 输出为 `true`/`false`，`timestamptz` 统一格式化为 UTC。
+- PostgreSQL 使用 `database/sql` 与 `pgx/v5/stdlib` 驱动（扩展查询协议，服务端不允许一次执行多条语句）。`bytea` 解码为二进制，`boolean` 输出为 `true`/`false`，`timestamptz` 统一格式化为 UTC。
 - MySQL 与 MariaDB 使用 `go-sql-driver/mysql` 文本协议，二进制列按列类型识别。MariaDB 的 `RETURNING` 结果会作为行集输出。
 - SQLite 使用纯 Go 的 `modernc.org/sqlite`。SQL Server 使用微软官方驱动 `microsoft/go-mssqldb`。Oracle 使用 Oracle 官方纯 Go 驱动 `github.com/oracle/go-oracledb/v26`。
 - Oracle 的 DML 自动提交。受“一次只执行一条语句”约束，Oracle 匿名 PL/SQL 块以及 SQL Server 多语句批处理不受支持。Oracle 官方驱动未支持的类型（如 `XMLTYPE`、`ROWID`、`BFILE` 等）不在支持范围内。
