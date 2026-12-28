@@ -45,9 +45,11 @@ func BinaryValue(data []byte) Value {
 //
 // Columns 非空表示语句返回了结果集，即使 Rows 为空也保留列结构；不返回行集的
 // 语句（如 INSERT、UPDATE、DDL）Columns 与 Rows 均为空，可能通过
-// HasRowsAffected 报告受影响行数。
+// HasRowsAffected 报告受影响行数。ColumnTypes 与 Columns 对齐，保存各列的
+// 大写数据库类型名，驱动未提供类型信息时为空字符串或 nil。
 type Result struct {
 	Columns         []string
+	ColumnTypes     []string
 	Rows            [][]Value
 	RowsAffected    int64
 	HasRowsAffected bool

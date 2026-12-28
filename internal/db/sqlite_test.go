@@ -167,6 +167,11 @@ func TestSQLiteEmptyRowSetAndReturning(t *testing.T) {
 	if expr.Rows[0][0].Text != "2" || expr.Rows[0][1].Text != "x" || expr.Rows[0][2].Kind != KindNull || expr.Rows[0][3].Text != "2.5" {
 		t.Fatalf("表达式单元格不符合预期：%+v", expr.Rows[0])
 	}
+	for i := range 4 {
+		if expr.ColumnTypes[i] != "" {
+			t.Fatalf("表达式第 %d 列类型应为空，实际：%q", i, expr.ColumnTypes[i])
+		}
+	}
 }
 
 func TestSQLiteOpenValidation(t *testing.T) {

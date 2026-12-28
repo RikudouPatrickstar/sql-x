@@ -855,6 +855,7 @@ func TestOutputStreamingToFileReplacesAtomically(t *testing.T) {
 
 type fakeCursor struct {
 	columns     []string
+	columnTypes []string
 	rows        [][]db.Value
 	affected    int64
 	hasAffected bool
@@ -864,6 +865,7 @@ type fakeCursor struct {
 }
 
 func (c *fakeCursor) Columns() []string           { return c.columns }
+func (c *fakeCursor) ColumnTypes() []string       { return c.columnTypes }
 func (c *fakeCursor) HasRowSet() bool             { return len(c.columns) > 0 }
 func (c *fakeCursor) RowsAffected() (int64, bool) { return c.affected, c.hasAffected }
 func (c *fakeCursor) Close() error                { return nil }

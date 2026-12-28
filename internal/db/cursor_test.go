@@ -27,6 +27,9 @@ func TestSQLiteCursorStreamingAndEarlyClose(t *testing.T) {
 	if got := strings.Join(cursor.Columns(), ","); got != "id,name" {
 		t.Fatalf("列 = %q，期望 id,name", got)
 	}
+	if got := strings.Join(cursor.ColumnTypes(), ","); got != "INTEGER,TEXT" {
+		t.Fatalf("列类型 = %q，期望 INTEGER,TEXT", got)
+	}
 	row, ok, err := cursor.Next()
 	if err != nil || !ok {
 		t.Fatalf("读取第一行失败：ok=%v err=%v", ok, err)
@@ -70,6 +73,9 @@ func TestSQLiteCursorStreamingAndEarlyClose(t *testing.T) {
 	if updateResult.HasRowSet() || !updateResult.HasRowsAffected || updateResult.RowsAffected != 3 {
 		t.Fatalf("无行集结果应保留受影响行数：%+v", updateResult)
 	}
+	if len(updateCursor.ColumnTypes()) != 0 || len(updateResult.ColumnTypes) != 0 {
+		t.Fatalf("无行集游标与结果不应包含列类型：cursor=%v result=%v", updateCursor.ColumnTypes(), updateResult.ColumnTypes)
+	}
 
 	empty, err := conn.Query(ctx, `SELECT id, name FROM items WHERE 0`)
 	if err != nil {
@@ -81,5 +87,8 @@ func TestSQLiteCursorStreamingAndEarlyClose(t *testing.T) {
 	}
 	if !emptyResult.HasRowSet() || len(emptyResult.Columns) != 2 || len(emptyResult.Rows) != 0 {
 		t.Fatalf("空结果集应保留列结构且没有行：%+v", emptyResult)
+	}
+	if got := strings.Join(emptyResult.ColumnTypes, ","); got != "INTEGER,TEXT" {
+		t.Fatalf("空结果集列类型 = %q，期望 INTEGER,TEXT", got)
 	}
 }

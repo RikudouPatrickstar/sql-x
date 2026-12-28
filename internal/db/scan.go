@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -82,5 +83,5 @@ func databaseTypeName(columnType *sql.ColumnType) string {
 	if columnType == nil {
 		return ""
 	}
-	return columnType.DatabaseTypeName()
+	return strings.ToUpper(columnType.DatabaseTypeName())
 }

@@ -13,6 +13,7 @@ import (
 // 为 false，Next 立即返回结束，RowsAffected 报告受影响行数（驱动支持时）。
 type Cursor interface {
 	Columns() []string
+	ColumnTypes() []string
 	HasRowSet() bool
 	RowsAffected() (int64, bool)
 	Next() ([]Value, bool, error)
@@ -22,10 +23,11 @@ type Cursor interface {
 // sqlCursor 基于 database/sql 的 *sql.Rows 实现逐行读取。无行集语句复用同一
 // 类型但不持有 rows。
 type sqlCursor struct {
-	columns     []string
-	columnTypes []*sql.ColumnType
-	rows        *sql.Rows
-	opts        decodeOptions
+	columns         []string
+	columnTypeNames []string
+	columnTypes     []*sql.ColumnType
+	rows            *sql.Rows
+	opts            decodeOptions
 
 	rawValues    []any
 	destinations []any
@@ -69,6 +71,16 @@ func newRowsCursor(rows *sql.Rows, opts decodeOptions) (Cursor, error) {
 		return cursor, nil
 	}
 
+	columnTypeNames := make([]string, len(columns))
+	for i := range columns {
+		var columnType *sql.ColumnType
+		if i < len(columnTypes) {
+			columnType = columnTypes[i]
+		}
+		columnTypeNames[i] = databaseTypeName(columnType)
+	}
+	cursor.columnTypeNames = columnTypeNames
+
 	cursor.rawValues = make([]any, len(columns))
 	cursor.destinations = make([]any, len(columns))
 	for i := range cursor.rawValues {
@@ -89,6 +101,11 @@ func newExecCursor(result *Result) Cursor {
 
 func (c *sqlCursor) Columns() []string {
 	return c.columns
+}
+
+// ColumnTypes 返回与 Columns 对齐的大写数据库类型名，未知类型为空字符串。
+func (c *sqlCursor) ColumnTypes() []string {
+	return c.columnTypeNames
 }
 
 func (c *sqlCursor) HasRowSet() bool {
@@ -160,6 +177,10 @@ func (c *safeCursor) Columns() []string {
 	return c.inner.Columns()
 }
 
+func (c *safeCursor) ColumnTypes() []string {
+	return c.inner.ColumnTypes()
+}
+
 func (c *safeCursor) HasRowSet() bool {
 	return c.inner.HasRowSet()
 }
@@ -199,7 +220,10 @@ func collectCursor(cursor Cursor) (*Result, error) {
 		return result, nil
 	}
 
-	result := &Result{Columns: append([]string(nil), cursor.Columns()...)}
+	result := &Result{
+		Columns:     append([]string(nil), cursor.Columns()...),
+		ColumnTypes: append([]string(nil), cursor.ColumnTypes()...),
+	}
 	for {
 		row, ok, err := cursor.Next()
 		if err != nil {
